@@ -21,7 +21,7 @@ after(async () => {
 afterEach(() => context?.close());
 
 /** Ψεύτικο GPS, ρολόι και αισθητήρας κίνησης: κάθε στίγμα μεταφέρει και την ώρα της συσκευής. */
-function fakeDevice({ denied, noWakeLock, motionPermission }) {
+function fakeDevice({ denied, noWakeLock, motionPermission, now }) {
   const asked = [];
   if (motionPermission) {
     DeviceMotionEvent.requestPermission = async () => {
@@ -32,8 +32,10 @@ function fakeDevice({ denied, noWakeLock, motionPermission }) {
   }
   const watchers = new Map();
   let nextId = 1;
-  let offset = 0;
   const realNow = Date.now.bind(Date);
+  let offset = now ? Date.parse(now) - realNow() : 0;
+  window.buzzes = 0;
+  navigator.vibrate = () => void window.buzzes++;
   Date.now = () => realNow() + offset;
   const deny = (fail) => setTimeout(() => fail({ code: 1, PERMISSION_DENIED: 1, message: 'denied' }));
   let last;
@@ -80,8 +82,8 @@ function fakeDevice({ denied, noWakeLock, motionPermission }) {
   };
 }
 
-async function open({ device = 'Pixel 7', skipWelcome = true, ...options } = {}) {
-  context = await browser.newContext({ ...devices[device], locale: 'el-GR', acceptDownloads: true, permissions: ['accelerometer', 'gyroscope'] });
+async function open({ device = 'Pixel 7', skipWelcome = true, reducedMotion, ...options } = {}) {
+  context = await browser.newContext({ ...devices[device], reducedMotion, locale: 'el-GR', acceptDownloads: true, permissions: ['accelerometer', 'gyroscope'] });
   await context.addInitScript(fakeDevice, options);
   const page = await context.newPage();
   page.errors = [];
@@ -546,4 +548,168 @@ test('πρώτο άνοιγμα στο iPhone: πρώτα εγκατάσταση
       .map((b) => b.textContent || b.ariaLabel),
   }));
   assert.deepEqual(layout, { overflow: false, small: [] });
+});
+
+/* ---------- Αξιοθέατα ---------- */
+
+const openStamps = (page) => page.getByRole('button', { name: 'Οι σφραγίδες μου' }).click();
+const stampCount = async (page) => parseInt(await page.locator('#stamp-count').textContent(), 10);
+
+test('περνώντας δίπλα από αξιοθέατα παίρνω τη σφραγίδα τους, και μένει μετά από κλείσιμο', async () => {
+  const page = await open();
+  await openStamps(page);
+  await expectText(page, '#stamp-count', /^0 από \d\d$/);
+  await page.keyboard.press('Escape');
+
+  await start(page);
+  await go(page, { seconds: 60 }); // ξεκινά μέσα στην πλατεία Stortorget
+  await page.locator('#found').waitFor();
+  if (SHOTS) await page.screenshot({ path: `${SHOTS}/found.png` });
+  await openStamps(page);
+  const count = await stampCount(page);
+  assert.ok(count >= 2 && count <= 6, `${count} σφραγίδες`);
+  await page.locator('#album').getByRole('button', { name: /^Πλατεία Stortorget/ }).click();
+  await expectText(page, '#stamp', /Stortorget/);
+  if (SHOTS) {
+    await page.waitForTimeout(500);
+    await page.screenshot({ path: `${SHOTS}/stamp.png` });
+  }
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('Escape');
+  await stop(page);
+
+  await page.reload();
+  await openStamps(page);
+  assert.equal(await stampCount(page), count);
+  assert.deepEqual(page.errors, []);
+});
+
+test('παλιές βόλτες δίνουν σφραγίδες, η διαγραφή τις παίρνει πίσω, η αναίρεση τις επιστρέφει', async () => {
+  const page = await open();
+  await openWalks(page);
+  await importFile(page, 'a.gpx', gpx({ seconds: 200 }));
+  await expectText(page, '#toast', /Προστέθηκε/);
+  await openStamps(page);
+  const count = await stampCount(page);
+  assert.ok(count >= 2, `${count} σφραγίδες`);
+  await page.locator('#album').getByRole('button', { name: /^Πλατεία Stortorget/ }).click();
+  await expectText(page, '#stamp', /20 Δεκεμβρίου/); // η μέρα της βόλτας, όχι η σημερινή
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('Escape');
+
+  await openWalks(page);
+  await page.getByRole('button', { name: /^Διαγραφή/ }).click();
+  await expectText(page, '#stamp-count', /^0 από/);
+  await page.getByRole('button', { name: 'Αναίρεση' }).click();
+  await expectText(page, '#stamp-count', new RegExp(`^${count} από`));
+});
+
+test('με όχημα δεν κερδίζω σφραγίδες', async () => {
+  const page = await open();
+  await start(page);
+  await go(page, { speed: 11.1, seconds: 60 });
+  await openStamps(page);
+  assert.equal(await stampCount(page), 0);
+});
+
+test('ένα κρυμμένο αξιοθέατο λέει είδος και απόσταση, όχι το όνομά του', async () => {
+  const page = await open();
+  await openStamps(page);
+  const text = await page.locator('#stamps').textContent();
+  assert.doesNotMatch(text, /Vasa|Skansen|Stortorget/);
+  await page.keyboard.press('Escape');
+  await start(page);
+  await go(page, { seconds: 10 });
+  await settle(page);
+  // Το παλάτι φαίνεται στην οθόνη, αλλά το περπάτημα δεν έχει φτάσει ως εκεί.
+  await page.locator('.sight[data-id="slottet"]').click();
+  await expectText(page, '#toast', /παλάτι, \d+0 μ\. από σένα/i);
+});
+
+test('όσο είναι στην τσέπη οι σφραγίδες μαζεύονται με δόνηση και φαίνονται μετά', async () => {
+  const page = await open();
+  await start(page);
+  await page.getByRole('button', { name: 'Στην τσέπη' }).click();
+  await go(page, { seconds: 60 });
+  await expectText(page, '#pocket-stamps', /σφραγίδ/);
+  assert.ok((await page.evaluate(() => window.buzzes)) > 0);
+  await page.keyboard.press('Escape');
+  await expectText(page, '#found', /σφραγίδες/);
+});
+
+/* ---------- Ώρα και εποχή ---------- */
+
+/** Μέση φωτεινότητα 0..255 γύρω από ένα στοιχείο, όπως τη βλέπει το μάτι. */
+async function brightness(page, selector, size = 60) {
+  const box = await page.locator(selector).first().boundingBox();
+  const clip = { x: box.x + box.width / 2 - size / 2, y: box.y + box.height / 2 - size / 2, width: size, height: size };
+  const shot = (await page.screenshot({ clip })).toString('base64');
+  return page.evaluate(async (data) => {
+    const image = new Image();
+    image.src = `data:image/png;base64,${data}`;
+    await image.decode();
+    const canvas = Object.assign(document.createElement('canvas'), { width: image.width, height: image.height });
+    const ctx = canvas.getContext('2d');
+    ctx.drawImage(image, 0, 0);
+    const { data: px } = ctx.getImageData(0, 0, canvas.width, canvas.height);
+    let sum = 0;
+    for (let i = 0; i < px.length; i += 4) sum += 0.299 * px[i] + 0.587 * px[i + 1] + 0.114 * px[i + 2];
+    return sum / (px.length / 4);
+  }, shot);
+}
+
+for (const [name, now, night] of [
+  ['το μεσημέρι ο χάρτης είναι φωτεινός', '2026-07-10T12:00:00+02:00', false],
+  ['το βράδυ χάρτης, ομίχλη και κουμπιά σκοτεινιάζουν', '2026-12-23T18:00:00+01:00', true],
+]) {
+  test(name, async () => {
+    const page = await open({ now });
+    await start(page);
+    await go(page, { seconds: 200 });
+    await settle(page);
+    await page.waitForTimeout(3000); // φορτώνουν τα κομμάτια του χάρτη
+    if (SHOTS) await page.screenshot({ path: `${SHOTS}/${night ? 'night' : 'day'}.png` });
+    await page.evaluate(() => document.querySelectorAll('.me, .sight, #found, #toast').forEach((e) => (e.style.visibility = 'hidden')));
+    const seen = { map: await brightness(page, '.me', 40), fog: await brightness(page, 'canvas.fog', 60), panel: await brightness(page, '#recording', 20) };
+    for (const [part, value] of Object.entries(seen)) assert.ok(night ? value < 125 : value > 125, `${part}: ${JSON.stringify(seen)}`);
+  });
+}
+
+test('σκοτεινιάζει μόνος του όσο το app μένει ανοιχτό', async () => {
+  const page = await open({ now: '2026-12-23T14:00:00+01:00' });
+  const night = () => page.evaluate(() => 'night' in document.documentElement.dataset);
+  assert.equal(await night(), false);
+  await page.evaluate(() => {
+    window.gps.advance(3 * 3600);
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  assert.equal(await night(), true);
+});
+
+const flakes = (page) =>
+  page.evaluate(() => {
+    const canvas = document.getElementById('snow');
+    if (!canvas.width) return 0;
+    const { data } = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height);
+    let on = 0;
+    for (let i = 3; i < data.length; i += 4) if (data[i]) on++;
+    return on;
+  });
+
+test('τον χειμώνα χιονίζει, το καλοκαίρι όχι', async () => {
+  let page = await open({ now: '2026-12-23T12:00:00+01:00' });
+  await page.waitForTimeout(4000);
+  assert.ok((await flakes(page)) > 50);
+  if (SHOTS) await page.screenshot({ path: `${SHOTS}/snow.png` });
+  await page.locator('#map').click({ position: { x: 100, y: 200 } }); // το χιόνι δεν κλέβει τα αγγίγματα
+  await context.close();
+  page = await open({ now: '2026-07-10T12:00:00+02:00' });
+  await page.waitForTimeout(2000);
+  assert.equal(await flakes(page), 0);
+});
+
+test('με μειωμένη κίνηση στο κινητό δεν χιονίζει', async () => {
+  const page = await open({ now: '2026-12-23T12:00:00+01:00', reducedMotion: 'reduce' });
+  await page.waitForTimeout(2000);
+  assert.equal(await flakes(page), 0);
 });

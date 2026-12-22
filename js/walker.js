@@ -9,8 +9,9 @@ const leg = (side) => `
   <g class="leg ${side}"><path class="limb" d="M24 41v8"/>
     <g class="shin"><path class="limb" d="M24 49v4"/><path class="boot" d="M21 52h6v2.200c2.400.2 4 1.300 4 3.800H21z"/></g>
   </g>`;
+const LANTERN = '<g class="lantern"><path d="M24 40v3"/><path class="glass" d="M20.500 43.500h7l1 7.500h-9z"/></g>';
 const arm = (side) => `
-  <g class="arm ${side}"><path class="cuff" d="M24 28v8"/><path class="sleeve" d="M24 28v8"/><circle class="mitten" cx="24" cy="38.500" r="3"/></g>`;
+  <g class="arm ${side}"><path class="cuff" d="M24 28v8"/><path class="sleeve" d="M24 28v8"/>${side === 'front' ? LANTERN : ''}<circle class="mitten" cx="24" cy="38.500" r="3"/></g>`;
 
 const FIGURE = `
 <svg viewBox="0 0 48 64" aria-hidden="true">

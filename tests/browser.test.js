@@ -193,3 +193,80 @@ test('ομίχλη: με 50.000 σημεία ο χάρτης μένει ομαλ
   console.log('ms ανά καρέ με 50.000 σημεία:', ms);
   for (const [zoom, t] of Object.entries(ms)) assert.ok(t < 33, `zoom ${zoom}: ${t.toFixed(1)} ms`);
 });
+
+const repaint = (value, layer, property, sky) =>
+  page.evaluate(async (args) => (await import('/fog-walk/js/palette.js')).repaint(...args), [value, layer, property, sky]);
+const rgb = (text) => text.match(/[\d.]+/g).map(Number);
+/** Λόγος αντίθεσης WCAG ανάμεσα σε δύο χρώματα. */
+function contrast(a, b) {
+  const light = (text) => {
+    const [r, g, bl] = rgb(text).map((v) => ((v /= 255) <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4));
+    return 0.2126 * r + 0.7152 * g + 0.0722 * bl;
+  };
+  const [x, y] = [light(a), light(b)].sort((p, q) => q - p);
+  return (x + 0.05) / (y + 0.05);
+}
+
+test('παλέτα: τη μέρα ο χάρτης κρατά τα χρώματά του, ακόμα και μέσα σε εκφράσεις', async () => {
+  const day = { dark: 0, snow: false };
+  assert.deepEqual(rgb(await repaint('#f8f4f0', 'background', 'background-color', day)), [248, 244, 240, 1]);
+  const expression = ['interpolate', ['linear'], ['zoom'], 9, 'hsla(0,3%,85%,0.84)', 12, '#fff'];
+  const painted = await repaint(expression, 'landuse_residential', 'fill-color', day);
+  assert.deepEqual(painted.slice(0, 4), ['interpolate', ['linear'], ['zoom'], 9]);
+  assert.equal(rgb(painted[4])[3], 0.84);
+});
+
+test('παλέτα: τη νύχτα τα γράμματα διαβάζονται, οι δρόμοι φέγγουν και το νερό ξεχωρίζει', async () => {
+  const night = { dark: 1, snow: false };
+  const land = await repaint('#f8f4f0', 'background', 'background-color', night);
+  const water = await repaint('rgb(158,189,255)', 'water', 'fill-color', night);
+  const street = await repaint('#fff', 'road_minor', 'line-color', night);
+  for (const label of ['#666', '#000', '#495e91', 'hsl(30,23%,62%)']) {
+    const text = await repaint(label, 'poi_r1', 'text-color', night);
+    for (const ground of [land, water]) assert.ok(contrast(text, ground) > 7, `${label}: ${contrast(text, ground)}`);
+  }
+  assert.ok(contrast(street, land) > 2.5, `δρόμος ${contrast(street, land)}`);
+  assert.ok(contrast(land, water) > 1.3, `νερό ${contrast(land, water)}`);
+});
+
+test('το μέρος που περπάτησα ξεχωρίζει από την ομίχλη, μέρα και νύχτα', async () => {
+  for (const dark of [0, 1]) {
+    const land = await repaint('#f8f4f0', 'background', 'background-color', { dark, snow: false });
+    const fogged = await page.evaluate(
+      async ({ land, dark }) => {
+        const { drawFog } = await import('/fog-walk/js/fog.js');
+        const canvas = Object.assign(document.createElement('canvas'), { width: 400, height: 400 });
+        const ctx = canvas.getContext('2d');
+        drawFog(ctx, { width: 400, height: 400, dpr: 1, lon: 18.07, lat: 59.32, zoom: 16 }, [], dark);
+        ctx.globalCompositeOperation = 'destination-over';
+        ctx.fillStyle = land;
+        ctx.fillRect(0, 0, 400, 400);
+        const { data } = ctx.getImageData(0, 0, 400, 400);
+        const sum = [0, 0, 0];
+        for (let i = 0; i < data.length; i++) if (i % 4 < 3) sum[i % 4] += data[i];
+        return `rgb(${sum.map((v) => v / (400 * 400)).join(',')})`;
+      },
+      { land, dark },
+    );
+    assert.ok(contrast(land, fogged) > 1.6, `${dark ? 'νύχτα' : 'μέρα'}: ${contrast(land, fogged).toFixed(2)}`);
+    assert.ok(rgb(land)[0] > rgb(fogged)[0], 'το ανοιχτό κομμάτι πρέπει να είναι το πιο φωτεινό');
+  }
+});
+
+test('παλέτα: τα γράμματα διαβάζονται σε όλη τη διάρκεια του σούρουπου', async () => {
+  const read = async (dark) => {
+    const sky = { dark, snow: false };
+    return contrast(await repaint('#666', 'poi_r1', 'text-color', sky), await repaint('rgba(255,255,255,0.8)', 'poi_r1', 'text-halo-color', sky));
+  };
+  const day = await read(0);
+  for (let step = 1; step <= 10; step++) assert.ok((await read(step / 10)) >= day - 0.01, `σκοτάδι ${step / 10}: ${(await read(step / 10)).toFixed(2)}`);
+});
+
+test('παλέτα: με χιόνι ασπρίζουν τα πάρκα και όχι το νερό', async () => {
+  const change = async (color, layer) => {
+    const [before, after] = [await repaint(color, layer, 'fill-color', { dark: 0, snow: false }), await repaint(color, layer, 'fill-color', { dark: 0, snow: true })].map(rgb);
+    return after[2] - before[2];
+  };
+  assert.ok((await change('#d8e8c8', 'park')) > 20);
+  assert.equal(await change('rgb(158,189,255)', 'water'), 0);
+});

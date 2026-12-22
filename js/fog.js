@@ -1,9 +1,11 @@
 import { mercator, pixelsPerMeter } from './geo.js';
+import { mix } from './palette.js';
 
 const TILE = 512;
 const REVEAL_RADIUS = 25; // μ. γύρω από κάθε βήμα
 const MIN_RADIUS = 3; // px, ώστε οι βόλτες να φαίνονται και από μακριά
-const FOG = 'rgba(150, 161, 165, 0.9)';
+const FOG_DAY = [150, 161, 165, 0.9];
+const FOG_NIGHT = [27, 37, 50, 0.93]; // πιο σκούρα από το έδαφος, ώστε το ανοιχτό κομμάτι να φέγγει
 
 // Η ομίχλη αραιώνει σταδιακά από 1,75 ακτίνες ως τη μία. Κάθε πέρασμα αφαιρεί όσο
 // χρειάζεται ώστε το σύνολο να ακολουθεί ομαλή καμπύλη, χωρίς σκαλοπάτια.
@@ -36,8 +38,11 @@ export class FogSegment {
   }
 }
 
-/** @param view {width, height, dpr, lon, lat, zoom} με width/height σε CSS px */
-export function drawFog(ctx, view, segments) {
+/**
+ * @param view {width, height, dpr, lon, lat, zoom} με width/height σε CSS px
+ * @param dark 0 μέρα, 1 νύχτα
+ */
+export function drawFog(ctx, view, segments, dark = 0) {
   const { width, height, dpr } = view;
   const world = TILE * 2 ** view.zoom;
   const [cx, cy] = mercator(view.lon, view.lat);
@@ -46,9 +51,10 @@ export function drawFog(ctx, view, segments) {
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.globalCompositeOperation = 'copy';
   ctx.globalAlpha = 1;
-  ctx.fillStyle = FOG;
+  ctx.fillStyle = `rgba(${mix(FOG_DAY, FOG_NIGHT, dark).join(',')})`;
   ctx.fillRect(0, 0, width, height);
   ctx.globalCompositeOperation = 'source-atop';
+  ctx.globalAlpha = 1 - 0.5 * dark;
   drawMist(ctx, view, cx * world, cy * world);
 
   // Ένα ενιαίο path, ώστε οι επικαλύψεις να μη σκουραίνουν την άκρη.
@@ -144,6 +150,7 @@ function makeMist() {
 /** Συνδέει την ομίχλη με τον χάρτη MapLibre. */
 export class FogLayer {
   segments = new Map(); // id -> FogSegment
+  #dark = 0;
   #growing = null;
 
   constructor(map) {
@@ -164,6 +171,12 @@ export class FogLayer {
 
   remove(prefix) {
     for (const id of this.segments.keys()) if (id.startsWith(prefix)) this.segments.delete(id);
+    this.draw();
+  }
+
+  setDarkness(dark) {
+    if (dark === this.#dark) return;
+    this.#dark = dark;
     this.draw();
   }
 
@@ -212,6 +225,6 @@ export class FogLayer {
     const h = Math.round(height * dpr);
     if (this.canvas.width !== w || this.canvas.height !== h) Object.assign(this.canvas, { width: w, height: h });
     const { lng, lat } = this.map.getCenter();
-    drawFog(this.ctx, { width, height, dpr, lon: lng, lat, zoom: this.map.getZoom() }, this.segments.values());
+    drawFog(this.ctx, { width, height, dpr, lon: lng, lat, zoom: this.map.getZoom() }, this.segments.values(), this.#dark);
   }
 }

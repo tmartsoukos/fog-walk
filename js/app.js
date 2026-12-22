@@ -3,6 +3,12 @@ import { distance, pixelsPerMeter } from './geo.js';
 import { filterTrack } from './filter.js';
 import { FogLayer, FogSegment } from './fog.js';
 import { buildGpx, parseGpx } from './gpx.js';
+import { MapPalette } from './palette.js';
+import { KINDS, collect } from './sights.js';
+import { SIGHTS } from './sights-data.js';
+import { darkness, isWinter, sunAltitude } from './sky.js';
+import { Snow } from './snow.js';
+import { SightMarks, renderAlbum, stampSvg } from './stamps.js';
 import { Pedometer, estimateSteps } from './steps.js';
 import { Store } from './store.js';
 import { Tracker, toFix } from './tracker.js';
@@ -16,7 +22,8 @@ const MAX_POINTS = 500; // ανά τμήμα, ώστε κάθε αποθήκευ
 
 const $ = (id) => document.getElementById(id);
 const tracks = new Map();
-let store, map, fog, me;
+let store, map, fog, me, marks, palette, snow;
+let found = new Map(); // σφραγίδες: id αξιοθέατου -> {t, trackId}
 let walk = null; // η βόλτα που γράφεται τώρα
 let following = false;
 let target = null; // πού κοιτάει ή πηγαίνει τώρα ο χάρτης {lon, lat, zoom}
@@ -113,7 +120,25 @@ function createMap() {
     localStorage.setItem('view', JSON.stringify({ lon: lng, lat, zoom: map.getZoom() }));
   });
   fog = new FogLayer(map);
+  palette = new MapPalette(map);
+  marks = new SightMarks(map, pickSight);
   me = new Walker(map);
+}
+
+/* ---------- Ώρα και εποχή ---------- */
+
+/** Ο χάρτης σκοτεινιάζει με τον ήλιο εκεί που βρίσκεσαι, και τον χειμώνα χιονίζει. */
+function updateSky() {
+  const { lng, lat } = map.getCenter();
+  const place = me.position ?? { lon: lng, lat };
+  const now = Date.now();
+  const dark = Math.round(darkness(sunAltitude(now, place)) * 10) / 10; // λίγα βήματα, όχι συνεχές βάψιμο
+  const winter = isWinter(now, place.lat);
+  palette.set({ dark, snow: winter });
+  fog.setDarkness(dark);
+  snow.set(winter && !inPocket);
+  document.documentElement.toggleAttribute('data-night', dark > 0.5);
+  document.querySelector('meta[name="theme-color"]').content = dark > 0.5 ? '#3a4854' : '#96a1a5';
 }
 
 function setFollowing(value) {
@@ -163,6 +188,104 @@ function explainPermission() {
     ? 'Ρυθμίσεις, Απόρρητο και ασφάλεια, Υπηρεσίες τοποθεσίας, Ιστότοποι Safari, και διάλεξε «Κατά τη χρήση».'
     : 'κράτα πατημένο το εικονίδιο του app, Πληροφορίες, Άδειες, και επίτρεψε την τοποθεσία.';
   toast(`Το app δεν έχει άδεια για την τοποθεσία σου. Για να τη δώσεις: ${how}`, { sticky: true });
+}
+
+/* ---------- Σφραγίδες ---------- */
+
+const formatStamps = (n) => (n === 1 ? '1 νέα σφραγίδα' : `${n} νέες σφραγίδες`);
+let foundTimer;
+let fresh = []; // όσες δεν έχουν φανεί ακόμα στην οθόνη
+
+/** Οι σφραγίδες βγαίνουν ξανά από όλες τις βόλτες, άρα ακολουθούν κάθε εισαγωγή και διαγραφή. */
+async function refreshStamps() {
+  const { segments } = await store.load();
+  found = collect(segments, SIGHTS);
+  renderStamps();
+}
+
+function renderStamps() {
+  marks.update(found);
+  $('stamp-count').textContent = `${found.size} από ${SIGHTS.length}`;
+  if ($('stamps').open) renderAlbum($('album'), found, pickSight);
+}
+
+/** Κοιτά αν τα νέα κομμάτια της βόλτας πέρασαν δίπλα από κάτι. */
+function discover(pieces) {
+  const news = collect(pieces, SIGHTS.filter((s) => !found.has(s.id)));
+  if (!news.size) return;
+  for (const [id, visit] of news) found.set(id, visit);
+  fresh.push(...SIGHTS.filter((s) => news.has(s.id)));
+  renderStamps();
+  navigator.vibrate?.([60, 90, 140]);
+  if (inPocket) $('pocket-stamps').textContent = formatStamps(fresh.length);
+  else announceStamps();
+}
+
+function announceStamps() {
+  if (!fresh.length) return;
+  const sight = fresh.at(-1);
+  const names = fresh.map((s) => s.name).reverse();
+  $('found-stamp').innerHTML = stampSvg(sight, found.get(sight.id)?.t);
+  $('found-title').textContent = names.length === 1 ? 'Νέα σφραγίδα' : formatStamps(names.length);
+  $('found-names').textContent = names.length < 3 ? names.join(' και ') : `${names[0]} και άλλες ${names.length - 1}`;
+  $('found').onclick = () => {
+    const single = fresh.length === 1;
+    dismissFound();
+    if (single) openStamp(sight);
+    else openStamps();
+  };
+  $('found').hidden = false;
+  clearTimeout(foundTimer);
+  foundTimer = setTimeout(dismissFound, 12_000);
+}
+
+function dismissFound() {
+  clearTimeout(foundTimer);
+  $('found').hidden = true;
+  fresh = [];
+}
+
+function openStamps() {
+  $('toast').hidden = true;
+  dismissFound();
+  renderAlbum($('album'), found, pickSight);
+  $('stamps').showModal();
+}
+
+function openStamp(sight) {
+  const { t } = found.get(sight.id);
+  $('stamp-art').innerHTML = stampSvg(sight, t);
+  $('stamp-name').textContent = sight.name;
+  $('stamp-when').textContent = t ? `Πέρασες πρώτη φορά ${formatDay(t)}` : 'Από βόλτα χωρίς ημερομηνία';
+  $('stamp-note').textContent = sight.note;
+  $('stamp-show').onclick = () => {
+    $('stamp').close();
+    showSight(sight);
+  };
+  $('stamp').showModal();
+}
+
+function showSight({ at: [lon, lat] }) {
+  $('stamps').close();
+  setFollowing(false);
+  centerOn(lon, lat, Math.max(map.getZoom(), WALK_ZOOM));
+}
+
+/** Πάτημα σε αξιοθέατο, στον χάρτη ή στο άλμπουμ. Ένα κρυμμένο λέει μόνο τι είναι και πόσο μακριά. */
+function pickSight(sight) {
+  if (found.has(sight.id)) return openStamp(sight);
+  if ($('stamps').open) showSight(sight);
+  const far = me.position && `, ${formatDistance(distance(me.position, { lon: sight.at[0], lat: sight.at[1] }))} από σένα`;
+  toast(`Κάτι κρύβεται εδώ: ${KINDS[sight.kind].toLowerCase()}${far || ''}. Πέρασε δίπλα του για να το βρεις.`);
+}
+
+/** Μία φορά, σε όποιον είχε το app πριν από τις σφραγίδες. */
+function introduceStamps() {
+  if (localStorage.getItem('stamps')) return;
+  localStorage.setItem('stamps', '1');
+  if ($('welcome').open || !$('toast').hidden) return;
+  if (found.size) toast(`Οι βόλτες σου έδωσαν ήδη ${found.size === 1 ? '1 σφραγίδα' : `${found.size} σφραγίδες`} από αξιοθέατα.`, { action: 'Δες τις', onAction: openStamps });
+  else toast('Κάτι φέγγει μέσα στην ομίχλη. Πέρασε δίπλα του και παίρνεις τη σφραγίδα του.');
 }
 
 /* ---------- Καταγραφή ---------- */
@@ -231,7 +354,10 @@ function startWalk() {
 async function savePoints(points) {
   const { track } = walk;
   const touched = new Set();
+  const pieces = [];
   for (const p of points) {
+    const before = p.breakBefore || !walk.last ? [] : [walk.last.lon, walk.last.lat, walk.last.t];
+    pieces.push({ trackId: track.id, pts: [...before, p.lon, p.lat, p.t] });
     if (!walk.segment || p.breakBefore) newSegment();
     else if (walk.segment.pts.length >= MAX_POINTS * 3) {
       newSegment(true);
@@ -247,6 +373,7 @@ async function savePoints(points) {
     touched.add(walk.segment);
   }
   tracks.set(track.id, track);
+  discover(pieces);
   // Χωρίς αισθητήρα το ανθρωπάκι περπατά όσο έρχονται νέα σημεία.
   if (track.steps === undefined && !inPocket) me.walk(6000);
   renderWalk();
@@ -303,6 +430,9 @@ let dimTimer, holdTimer;
 function enterPocket() {
   inPocket = true;
   me.stand();
+  dismissFound();
+  $('pocket-stamps').textContent = '';
+  updateSky();
   $('map').style.visibility = 'hidden'; // χωρίς σχεδίαση χάρτη, λιγότερη μπαταρία
   $('pocket').hidden = false;
   $('panel').inert = true;
@@ -319,6 +449,8 @@ function leavePocket() {
   if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
   fog.draw();
   renderWalk();
+  updateSky();
+  announceStamps();
   if (me.position) showMe(me.position);
 }
 
@@ -431,12 +563,14 @@ async function deleteWalk(track) {
   tracks.delete(track.id);
   fog.remove(`${track.id}:`);
   refresh();
+  await refreshStamps();
   toast('Η βόλτα διαγράφηκε.', {
     action: 'Αναίρεση',
     onAction: async () => {
       await store.saveTrackWithSegments(track, own);
       addToMap(track, own);
       refresh();
+      await refreshStamps();
     },
   });
 }
@@ -482,6 +616,7 @@ async function importFiles(files) {
     }
   }
   refresh();
+  await refreshStamps();
   const parts = [];
   if (added.length) {
     const meters = added.reduce((sum, t) => sum + t.meters, 0);
@@ -580,6 +715,10 @@ async function main() {
   setupWelcome();
   setupPocket();
   createMap();
+  snow = new Snow($('snow'));
+  updateSky();
+  setInterval(updateSky, 60_000);
+  document.addEventListener('visibilitychange', updateSky);
   store = await Store.open();
   const data = await store.load();
   for (const track of data.tracks) tracks.set(track.id, track);
@@ -595,11 +734,14 @@ async function main() {
     toast(`Η τελευταία βόλτα σταμάτησε στις ${formatClock(interrupted.at(-1).endedAt)}, όταν έκλεισε το app. Ό,τι είχε γραφτεί υπάρχει.`);
   }
   renderTotals();
+  found = collect(data.segments, SIGHTS);
+  renderStamps();
 
   $('start').onclick = startWalk;
   $('stop').onclick = () => stopWalk();
   $('locate').onclick = locate;
   $('enter-pocket').onclick = enterPocket;
+  $('open-stamps').onclick = openStamps;
   $('open-walks').onclick = () => {
     $('toast').hidden = true;
     renderWalks();
@@ -611,6 +753,7 @@ async function main() {
     event.target.value = '';
     if (files.length) await importFiles(files);
   };
+  introduceStamps();
 }
 
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js');

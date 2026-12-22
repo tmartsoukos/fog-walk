@@ -1,6 +1,6 @@
 // Άλλαξε το VERSION σε κάθε δημοσίευση. Η νέα έκδοση ισχύει από το επόμενο άνοιγμα,
 // ποτέ στη μέση μιας βόλτας.
-const VERSION = '2';
+const VERSION = '3';
 const SHELL = `shell-${VERSION}`;
 const MAP = 'map';
 const MAX_MAP_FILES = 1500;
@@ -15,6 +15,12 @@ const FILES = [
   'js/fog.js',
   'js/geo.js',
   'js/gpx.js',
+  'js/palette.js',
+  'js/sights-data.js',
+  'js/sights.js',
+  'js/sky.js',
+  'js/snow.js',
+  'js/stamps.js',
   'js/steps.js',
   'js/store.js',
   'js/tracker.js',
