@@ -2,6 +2,7 @@ import test, { before, after, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdir, readFile } from 'node:fs/promises';
 import { chromium, devices, serve } from './helpers.js';
+import { walkingSignal } from './motion.js';
 
 const SHOTS = process.env.SHOTS;
 const START = { lat: 59.325, lon: 18.0707 }; // Gamla Stan
@@ -19,8 +20,16 @@ after(async () => {
 });
 afterEach(() => context?.close());
 
-/** Ψεύτικο GPS και ρολόι: κάθε στίγμα μεταφέρει και την ώρα της συσκευής. */
-function fakeDevice({ denied, noWakeLock }) {
+/** Ψεύτικο GPS, ρολόι και αισθητήρας κίνησης: κάθε στίγμα μεταφέρει και την ώρα της συσκευής. */
+function fakeDevice({ denied, noWakeLock, motionPermission }) {
+  const asked = [];
+  if (motionPermission) {
+    DeviceMotionEvent.requestPermission = async () => {
+      asked.push(navigator.userActivation.isActive ? 'κίνηση από άγγιγμα' : 'κίνηση χωρίς άγγιγμα');
+      await new Promise((r) => setTimeout(r, 300)); // όσο ο χρήστης διαβάζει την ερώτηση
+      return motionPermission;
+    };
+  }
   const watchers = new Map();
   let nextId = 1;
   let offset = 0;
@@ -31,6 +40,7 @@ function fakeDevice({ denied, noWakeLock }) {
   Object.defineProperty(navigator, 'geolocation', {
     value: {
       watchPosition(ok, fail) {
+        asked.push('τοποθεσία');
         if (denied) deny(fail);
         watchers.set(nextId, ok);
         return nextId++;
@@ -48,6 +58,15 @@ function fakeDevice({ denied, noWakeLock }) {
     },
   };
   Object.defineProperty(navigator, 'wakeLock', { value: wakeLock });
+  window.asked = asked;
+  window.feel = (samples) => {
+    for (const { a, t } of samples) {
+      // Το κινητό είναι γερμένο, οπότε η βαρύτητα μοιράζεται σε δύο άξονες.
+      const event = new DeviceMotionEvent('devicemotion', { accelerationIncludingGravity: { x: 0, y: a * 0.6, z: a * 0.8 }, interval: 16 });
+      Object.defineProperty(event, 'timeStamp', { value: t });
+      window.dispatchEvent(event);
+    }
+  };
   window.gps = {
     watching: () => watchers.size,
     advance: (seconds) => void (offset += seconds * 1000),
@@ -62,7 +81,7 @@ function fakeDevice({ denied, noWakeLock }) {
 }
 
 async function open({ device = 'Pixel 7', skipWelcome = true, ...options } = {}) {
-  context = await browser.newContext({ ...devices[device], locale: 'el-GR', acceptDownloads: true });
+  context = await browser.newContext({ ...devices[device], locale: 'el-GR', acceptDownloads: true, permissions: ['accelerometer', 'gyroscope'] });
   await context.addInitScript(fakeDevice, options);
   const page = await context.newPage();
   page.errors = [];
@@ -81,7 +100,19 @@ const go = (page, { from = 0, speed = 1.4, seconds, acc = 8 }) =>
     },
   );
 
-const start = (page) => page.getByRole('button', { name: 'Ξεκίνα βόλτα' }).click();
+let felt = 0;
+/** Ο αισθητήρας κίνησης νιώθει τόσα βήματα. */
+const feel = (page, steps, options) => {
+  const samples = walkingSignal({ steps, cadence: 1.9, strength: 2, ...options }).map(({ a, t }) => ({ a, t: felt + t }));
+  felt = samples.at(-1).t + 16;
+  return page.evaluate((s) => window.feel(s), samples);
+};
+
+const pressStart = (page) => page.getByRole('button', { name: 'Ξεκίνα βόλτα' }).click();
+async function start(page) {
+  await pressStart(page);
+  await page.waitForFunction(() => window.gps.watching() === 1);
+}
 const stop = (page) => page.getByRole('button', { name: 'Τέλος βόλτας' }).click();
 const openWalks = (page) => page.getByRole('button', { name: 'Οι βόλτες μου' }).click();
 const settle = (page) => page.waitForTimeout(1300); // τελειώνει η κίνηση της ομίχλης και του χάρτη
@@ -93,8 +124,8 @@ const fog = (page) =>
     const box = canvas.getBoundingClientRect();
     const ctx = canvas.getContext('2d');
     const at = (x, y) => ctx.getImageData((x * canvas.width) / box.width, (y * canvas.height) / box.height, 1, 1).data[3];
-    const me = document.querySelector('.me')?.getBoundingClientRect();
-    // Εκτός canvas το δείγμα είναι πάντα 0, οπότε η κουκκίδα πρέπει να είναι σίγουρα ορατή.
+    const me = document.querySelector('.me .ground')?.getBoundingClientRect(); // εκεί που πατάει
+    // Εκτός canvas το δείγμα είναι πάντα 0, οπότε το ανθρωπάκι πρέπει να είναι σίγουρα ορατό.
     const meVisible = me && me.top > 0 && me.left > 0 && me.right < innerWidth && me.bottom < document.querySelector('#panel section:not([hidden])').getBoundingClientRect().top;
     const all = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
     let clear = 0;
@@ -204,7 +235,7 @@ test('με αδύναμο σήμα ο χάρτης μένει κλειστός �
 
 test('χωρίς άδεια θέσης το app λέει τι να κάνεις και δεν γράφει', async () => {
   const page = await open({ denied: true });
-  await start(page);
+  await pressStart(page);
   await expectText(page, '#toast', /τοποθεσία/i);
   await page.getByRole('button', { name: 'Ξεκίνα βόλτα' }).waitFor();
 });
@@ -285,6 +316,114 @@ test('λειτουργία τσέπης: αγνοεί αγγίγματα, ανο
   await expectText(page, '#today', /1[5-7]0 μ\./);
 });
 
+test('τα βήματα μετρούν μέσα στη βόλτα και μένουν μετά από κλείσιμο', async () => {
+  const page = await open();
+  await start(page);
+  await feel(page, 100);
+  await expectText(page, '#walk-steps', /^(9[6-9]|10[0-4]) βήματα$/);
+  await go(page, { seconds: 60 });
+  await page.getByRole('button', { name: 'Στην τσέπη' }).click();
+  await expectText(page, '#pocket-steps', /^(9[6-9]|10[0-4]) βήματα$/);
+  await feel(page, 100);
+  await expectText(page, '#pocket-steps', /^(19\d|20\d) βήματα$/);
+  await page.keyboard.press('Escape');
+  await stop(page);
+  await expectText(page, '#toast', /(19\d|20\d) βήματα/);
+  await expectText(page, '#today-steps', /^(19\d|20\d) βήματα$/);
+  await feel(page, 100); // εκτός βόλτας δεν μετρά
+  await page.reload();
+  await expectText(page, '#today-steps', /^(19\d|20\d) βήματα$/);
+  await expectText(page, '#total-steps', /^(19\d|20\d) βήματα$/);
+  await openWalks(page);
+  await expectText(page, '#walk-list li', /, (19\d|20\d) βήματα/);
+});
+
+test('χωρίς αισθητήρα τα βήματα είναι εκτίμηση και το app το λέει', async () => {
+  const page = await open();
+  await start(page);
+  await go(page, { seconds: 200 });
+  await expectText(page, '#walk-steps', /^περίπου 3[678]0 βήματα$/);
+  await stop(page);
+  await expectText(page, '#today-steps', /^περίπου 3[678]0 βήματα$/);
+});
+
+test('μέσα σε όχημα τα τραντάγματα δεν γίνονται βήματα', async () => {
+  const page = await open();
+  await start(page);
+  await go(page, { speed: 11.1, seconds: 60 });
+  await feel(page, 100);
+  await expectText(page, '#walk-steps', /^0 βήματα$/);
+});
+
+test('iPhone: ζητά άδεια κίνησης από το άγγιγμα και μετά τοποθεσία', async () => {
+  const page = await open({ device: 'iPhone 15', motionPermission: 'granted' });
+  await start(page);
+  await page.waitForFunction(() => window.gps.watching() === 1);
+  assert.deepEqual(await page.evaluate(() => window.asked), ['κίνηση από άγγιγμα', 'τοποθεσία']);
+  await feel(page, 50);
+  await expectText(page, '#walk-steps', /^(4[7-9]|5[0-3]) βήματα$/);
+});
+
+test('iPhone χωρίς άδεια κίνησης: η βόλτα γράφεται, τα βήματα είναι εκτίμηση', async () => {
+  const page = await open({ device: 'iPhone 15', motionPermission: 'denied' });
+  await start(page);
+  await expectText(page, '#toast', /βήματα/);
+  await feel(page, 50);
+  await go(page, { seconds: 200 });
+  await expectText(page, '#walk-steps', /^περίπου 3[678]0 βήματα$/);
+});
+
+test('αν πατήσω τέλος πριν απαντήσω στην άδεια, το GPS δεν μένει ανοιχτό', async () => {
+  const page = await open({ device: 'iPhone 15', motionPermission: 'granted' });
+  await pressStart(page);
+  await stop(page);
+  await page.waitForTimeout(600);
+  assert.equal(await page.evaluate(() => window.gps.watching()), 0);
+});
+
+test('το ανθρωπάκι περπατά όσο κάνω βήματα, στέκεται όταν σταματώ', async () => {
+  const page = await open();
+  await start(page);
+  await go(page, { seconds: 20 });
+  await feel(page, 30);
+  const me = page.locator('.me');
+  const legAngle = () => page.locator('.me .leg.front').evaluate((leg) => getComputedStyle(leg).transform);
+  assert.match(await me.getAttribute('class'), /walking/);
+  const pose = await legAngle();
+  await page.waitForTimeout(180);
+  assert.notEqual(await legAngle(), pose, 'τα πόδια δεν κουνιούνται');
+  await page.waitForFunction(() => !document.querySelector('.me').classList.contains('walking'), null, { timeout: 4000 });
+});
+
+test('το ανθρωπάκι κοιτά προς τα εκεί που πάω', async () => {
+  const page = await open();
+  await start(page);
+  const east = (from, to) =>
+    page.evaluate(
+      ({ lat, lon, from, to }) => {
+        const n = 40;
+        window.gps.walk(Array.from({ length: n }, (_, i) => [lat, lon + (from + ((to - from) * i) / n) / 56700, 8]), 1);
+      },
+      { ...START, from, to },
+    );
+  const west = () => page.locator('.me').evaluate((e) => e.classList.contains('west'));
+  await east(0, 56);
+  assert.equal(await west(), false);
+  await east(56, 0);
+  assert.equal(await west(), true);
+  await go(page, { seconds: 40 }); // προς βορρά: κρατά την τελευταία κατεύθυνση
+  assert.equal(await west(), true);
+});
+
+test('με μειωμένη κίνηση στο κινητό το ανθρωπάκι στέκεται', async () => {
+  const page = await open();
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await start(page);
+  await go(page, { seconds: 20 });
+  await feel(page, 30);
+  assert.equal(await page.locator('.me .leg.front').evaluate((leg) => getComputedStyle(leg).animationName), 'none');
+});
+
 test('GPX: ανοίγει τον χάρτη, δεν μπαίνει δύο φορές, το χαλασμένο εξηγείται', async () => {
   const page = await open();
   await openWalks(page);
@@ -336,6 +475,46 @@ test('αντίγραφο, διαγραφή, αναίρεση και επαναφ
   await openWalks(page);
   await importFile(page, 'a.gpx', gpx()); // το αρχικό αρχείο αναγνωρίζεται και μετά την επαναφορά
   await expectText(page, '#toast', /υπάρχει ήδη/);
+});
+
+test('το αντίγραφο κρατά τα μετρημένα βήματα', async () => {
+  const page = await open();
+  await start(page);
+  await go(page, { seconds: 60 });
+  await feel(page, 100);
+  await stop(page);
+  const steps = await page.locator('#total-steps').textContent();
+  assert.match(steps, /^(9[6-9]|10[0-4]) βήματα$/);
+  await openWalks(page);
+  const [download] = await Promise.all([
+    page.waitForEvent('download'),
+    page.getByRole('button', { name: 'Αποθήκευσε αντίγραφο' }).click(),
+  ]);
+  const backup = await readFile(await download.path(), 'utf8');
+  await page.getByRole('button', { name: /^Διαγραφή/ }).click();
+  await expectText(page, '#total-steps', /^0 βήματα$/);
+  await importFile(page, 'backup.gpx', backup);
+  await expectText(page, '#total-steps', new RegExp(`^${steps}$`));
+});
+
+test('μεγάλα νούμερα χωράνε και στο πιο στενό iPhone', async () => {
+  const page = await open({ device: 'iPhone SE' });
+  await start(page);
+  const overflow = () =>
+    page.evaluate(() => {
+      const fill = { 'walk-distance': '24,3 χλμ.', 'walk-steps': 'περίπου 34.560 βήματα', 'walk-time': '11:23:45', today: '24,3 χλμ.', 'today-steps': 'περίπου 34.560 βήματα', total: '1.234,5 χλμ.', 'total-steps': 'περίπου 1.734.560 βήματα' };
+      for (const [id, text] of Object.entries(fill)) document.getElementById(id).textContent = text;
+      const boxes = [...document.querySelectorAll('.figures > div')].filter((d) => d.offsetParent).map((d) => d.getBoundingClientRect());
+      const inside = boxes.every((b) => b.left >= 0 && b.right <= innerWidth);
+      const apart = boxes.every((b, i) => !i || b.left >= boxes[i - 1].right + 8);
+      const uncut = [...document.querySelectorAll('.figures dd')].filter((d) => d.offsetParent).every((d) => d.scrollWidth <= d.clientWidth + 1);
+      const size = (id) => parseFloat(getComputedStyle(document.getElementById(id)).fontSize);
+      const quiet = size('walk-steps') < size('walk-time') && size('today-steps') < size('total');
+      return { inside, apart, uncut, quiet };
+    });
+  assert.deepEqual(await overflow(), { inside: true, apart: true, uncut: true, quiet: true });
+  await stop(page);
+  assert.deepEqual(await overflow(), { inside: true, apart: true, uncut: true, quiet: true });
 });
 
 test('ανοίγει χωρίς ίντερνετ', async () => {

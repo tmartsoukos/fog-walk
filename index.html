@@ -35,15 +35,15 @@
 
     <section id="idle">
       <dl class="figures">
-        <div><dt>Σήμερα</dt><dd id="today">0 μ.</dd></div>
-        <div><dt>Συνολικά</dt><dd id="total">0 μ.</dd></div>
+        <div><dt>Σήμερα</dt><dd id="today">0 μ.</dd><dd id="today-steps" class="steps">0 βήματα</dd></div>
+        <div><dt>Συνολικά</dt><dd id="total">0 μ.</dd><dd id="total-steps" class="steps">0 βήματα</dd></div>
       </dl>
       <button type="button" id="start" class="primary">Ξεκίνα βόλτα</button>
     </section>
 
     <section id="recording" hidden>
       <dl class="figures">
-        <div><dt>Αυτή η βόλτα</dt><dd id="walk-distance">0 μ.</dd></div>
+        <div><dt>Αυτή η βόλτα</dt><dd id="walk-distance">0 μ.</dd><dd id="walk-steps" class="steps">0 βήματα</dd></div>
         <div><dt>Διάρκεια</dt><dd id="walk-time">0:00</dd></div>
       </dl>
       <p id="status" role="status"></p>
@@ -84,7 +84,10 @@
 
   <div id="pocket" hidden>
     <div id="pocket-content">
-      <p id="pocket-distance"></p>
+      <div>
+        <p id="pocket-distance"></p>
+        <p id="pocket-steps"></p>
+      </div>
       <button type="button" id="pocket-unlock">
         <svg viewBox="0 0 160 160" aria-hidden="true"><circle cx="80" cy="80" r="74"/><circle cx="80" cy="80" r="74" class="progress" pathLength="1"/></svg>
         <span>Κράτα πατημένο 2&nbsp;δευτ.</span>

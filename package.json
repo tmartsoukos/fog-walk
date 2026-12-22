@@ -1,10 +1,10 @@
 {
   "name": "fog-walk",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "node --test tests/filter.test.js",
+    "test": "node --test tests/filter.test.js tests/steps.test.js",
     "test:e2e": "node --test --test-concurrency=1 tests/browser.test.js tests/app.test.js"
   }
 }

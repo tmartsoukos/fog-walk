@@ -1,0 +1,86 @@
+import { Marker } from '../vendor/maplibre-gl.mjs';
+import { distance } from './geo.js';
+
+const GLIDE = 900; // ms, λίγο λιγότερο από τον χρόνο ανάμεσα σε δύο στίγματα
+const MAX_GLIDE = 60; // m, μεγαλύτερο άλμα δεν είναι περπάτημα
+const GROUND = 6; // px από το κάτω άκρο της εικόνας μέχρι εκεί που πατάει
+
+const leg = (side) => `
+  <g class="leg ${side}"><path class="limb" d="M24 41v8"/>
+    <g class="shin"><path class="limb" d="M24 49v4"/><path class="boot" d="M21 52h6v2.200c2.400.2 4 1.300 4 3.800H21z"/></g>
+  </g>`;
+const arm = (side) => `
+  <g class="arm ${side}"><path class="cuff" d="M24 28v8"/><path class="sleeve" d="M24 28v8"/><circle class="mitten" cx="24" cy="38.500" r="3"/></g>`;
+
+const FIGURE = `
+<svg viewBox="0 0 48 64" aria-hidden="true">
+  <ellipse class="ground" cx="24" cy="58" rx="14" ry="4.500"/>
+  <g class="body">
+    ${arm('back')}${leg('back')}${leg('front')}
+    <rect class="pack" x="8.500" y="25" width="10" height="14" rx="3.500"/>
+    <path class="coat" d="M20 23c-3 6-5.500 13-6.500 20q10.500 3.500 21 0c-1-7-3.500-14-6.500-20z"/>
+    <path class="coat" d="M23.500 5.500C16 5.500 12.500 10.500 13 16c.4 5 4 9 9.500 9H28c4-1 6.500-4.500 6.500-9 0-6-4.500-10.500-11-10.500z"/>
+    <ellipse class="skin" cx="29" cy="16.200" rx="4.800" ry="5.800"/>
+    <circle class="eye" cx="30.800" cy="15.600" r="1.100"/>
+    ${arm('front')}
+  </g>
+</svg>`;
+
+/** Το ανθρωπάκι που δείχνει πού είσαι. Πατάει ακριβώς πάνω στη θέση σου. */
+export class Walker {
+  /** Η τελευταία γνωστή θέση {lon, lat}, ή null. */
+  position = null;
+  #map;
+  #marker;
+  #frame;
+  #standTimer;
+
+  constructor(map) {
+    this.#map = map;
+    this.element = document.createElement('div');
+    this.element.className = 'me';
+    this.element.setAttribute('role', 'img');
+    this.element.setAttribute('aria-label', 'Εδώ είσαι');
+    this.element.innerHTML = FIGURE;
+    this.#marker = new Marker({ element: this.element, anchor: 'bottom', offset: [0, GROUND] });
+  }
+
+  moveTo({ lon, lat }, { glide = true } = {}) {
+    const first = !this.position;
+    this.position = { lon, lat };
+    cancelAnimationFrame(this.#frame);
+    if (first) return void this.#marker.setLngLat([lon, lat]).addTo(this.#map);
+
+    const from = this.#marker.getLngLat();
+    const far = distance({ lon: from.lng, lat: from.lat }, this.position) > MAX_GLIDE;
+    if (!glide || far || matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      return void this.#marker.setLngLat([lon, lat]);
+    }
+    let startedAt;
+    const step = (now) => {
+      startedAt ??= now;
+      const part = Math.min(1, (now - startedAt) / GLIDE);
+      this.#marker.setLngLat([from.lng + (lon - from.lng) * part, from.lat + (lat - from.lat) * part]);
+      if (part < 1) this.#frame = requestAnimationFrame(step);
+    };
+    this.#frame = requestAnimationFrame(step);
+  }
+
+  /** Γυρίζει προς τα εκεί που πάει. Προς βορρά ή νότο μένει όπως ήταν. */
+  face(from, to) {
+    const east = (to.lon - from.lon) * Math.cos((to.lat * Math.PI) / 180);
+    if (Math.abs(east) > 0.5 * Math.abs(to.lat - from.lat)) this.element.classList.toggle('west', east < 0);
+  }
+
+  /** Περπατά για τόσα ms, εκτός αν στο μεταξύ έρθει νέο βήμα. */
+  walk(ms) {
+    this.element.classList.add('walking');
+    clearTimeout(this.#standTimer);
+    this.#standTimer = setTimeout(() => this.stand(), ms);
+  }
+
+  stand() {
+    clearTimeout(this.#standTimer);
+    this.element.classList.remove('walking');
+  }
+}

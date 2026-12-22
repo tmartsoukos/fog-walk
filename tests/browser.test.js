@@ -69,6 +69,7 @@ test('GPX: εξαγωγή και επαναφορά δίνουν τα ίδια �
       {
         key: 'live:1766221200000',
         name: 'Gamla <Stan> & "Slottet"',
+        steps: 1234,
         lines: [
           [{ lon: 18.07, lat: 59.325, t: 1766221200000 }, { lon: 18.0701, lat: 59.3251, t: 1766221215500 }],
           [{ lon: 18.08, lat: 59.33, t: null }],
@@ -81,7 +82,17 @@ test('GPX: εξαγωγή και επαναφορά δίνουν τα ίδια �
   const [t] = result.back.tracks;
   assert.equal(t.key, result.tracks[0].key);
   assert.equal(t.name, result.tracks[0].name);
+  assert.equal(t.steps, 1234);
   assert.deepEqual(t.segments, result.tracks[0].lines);
+});
+
+test('GPX: βόλτα χωρίς μετρημένα βήματα δεν αποκτά βήματα από το αντίγραφο', async () => {
+  const steps = await page.evaluate(async () => {
+    const { buildGpx, parseGpx } = await import('/fog-walk/js/gpx.js');
+    const back = parseGpx(buildGpx([{ key: 'k', name: '', lines: [[{ lon: 18, lat: 59, t: 1 }]] }]));
+    return 'steps' in back.tracks[0];
+  });
+  assert.equal(steps, false);
 });
 
 test('αποθήκευση: η βόλτα υπάρχει και μετά από κλείσιμο της σελίδας', async () => {

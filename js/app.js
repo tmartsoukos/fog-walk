@@ -3,8 +3,10 @@ import { distance, pixelsPerMeter } from './geo.js';
 import { filterTrack } from './filter.js';
 import { FogLayer, FogSegment } from './fog.js';
 import { buildGpx, parseGpx } from './gpx.js';
+import { Pedometer, estimateSteps } from './steps.js';
 import { Store } from './store.js';
 import { Tracker, toFix } from './tracker.js';
+import { Walker } from './walker.js';
 
 const STYLE = 'https://tiles.openfreemap.org/styles/liberty';
 const STOCKHOLM = { lon: 18.0707, lat: 59.325, zoom: 14 };
@@ -14,7 +16,7 @@ const MAX_POINTS = 500; // ανά τμήμα, ώστε κάθε αποθήκευ
 
 const $ = (id) => document.getElementById(id);
 const tracks = new Map();
-let store, map, fog, marker;
+let store, map, fog, me;
 let walk = null; // η βόλτα που γράφεται τώρα
 let following = false;
 let target = null; // πού κοιτάει ή πηγαίνει τώρα ο χάρτης {lon, lat, zoom}
@@ -26,6 +28,17 @@ const formatDistance = (m) =>
   m < 995
     ? `${Math.round(m / 10) * 10} μ.`
     : `${(m / 1000).toLocaleString('el-GR', { minimumFractionDigits: 1, maximumFractionDigits: 1 })} χλμ.`;
+/** Βόλτες χωρίς αισθητήρα, όπως όσες έρχονται από αρχείο, μετρούν με εκτίμηση από την απόσταση. */
+function formatSteps(list) {
+  let steps = 0;
+  let estimated = false;
+  for (const { steps: measured, meters } of list) {
+    steps += measured ?? estimateSteps(meters);
+    if (measured === undefined && meters > 0) estimated = true;
+  }
+  const text = (n) => `${n.toLocaleString('el-GR')} βήματα`;
+  return estimated ? `περίπου ${text(Math.round(steps / 10) * 10)}` : text(steps);
+}
 const formatClock = (t) => new Date(t).toLocaleTimeString('el-GR', { hour: '2-digit', minute: '2-digit', hour12: false });
 const formatDay = (t) => new Date(t).toLocaleDateString('el-GR', { weekday: 'long', day: 'numeric', month: 'long' });
 const formatDuration = (ms) => {
@@ -100,6 +113,7 @@ function createMap() {
     localStorage.setItem('view', JSON.stringify({ lon: lng, lat, zoom: map.getZoom() }));
   });
   fog = new FogLayer(map);
+  me = new Walker(map);
 }
 
 function setFollowing(value) {
@@ -109,13 +123,7 @@ function setFollowing(value) {
 }
 
 function showMe({ lon, lat }) {
-  if (!marker) {
-    const element = document.createElement('div');
-    element.className = 'me';
-    marker = new maplibregl.Marker({ element });
-    marker.setLngLat([lon, lat]).addTo(map);
-  }
-  marker.setLngLat([lon, lat]);
+  me.moveTo({ lon, lat }, { glide: !inPocket });
   if (!following || inPocket) return;
   // Το πρώτο στίγμα φέρνει τον χάρτη κοντά. Μετά το zoom είναι δικό σου.
   if (!target) return centerOn(lon, lat, Math.max(map.getZoom(), WALK_ZOOM));
@@ -133,9 +141,8 @@ function centerOn(lon, lat, zoom) {
 function locate() {
   if (walk) {
     setFollowing(true);
-    if (!marker) return;
-    const { lng, lat } = marker.getLngLat();
-    return showMe({ lon: lng, lat });
+    if (me.position) showMe(me.position);
+    return;
   }
   navigator.geolocation.getCurrentPosition(
     (position) => {
@@ -172,6 +179,7 @@ const tracker = new Tracker({
   onFix: showMe,
   onPoints: savePoints,
   onStatus: (status) => {
+    walk.riding = status === 'vehicle';
     if ($('status').textContent !== STATUS[status]) $('status').textContent = STATUS[status];
   },
   onGap: (from, to) =>
@@ -185,9 +193,18 @@ const tracker = new Tracker({
   },
 });
 
+const pedometer = new Pedometer((count) => {
+  walk.track.steps ??= 0; // υπάρχει αισθητήρας, άρα τα βήματα μετριούνται
+  if (count && !walk.riding) {
+    walk.track.steps += count;
+    if (!inPocket) me.walk(1500);
+  }
+  renderWalk();
+});
+
 function startWalk() {
   const now = Date.now();
-  walk = {
+  const current = {
     startedAt: now,
     track: { id: crypto.randomUUID(), key: `live:${now}`, source: 'live', name: '', startedAt: now, endedAt: now, meters: 0, open: true },
     segment: null,
@@ -195,12 +212,19 @@ function startWalk() {
     last: null,
     timer: setInterval(renderWalk, 1000),
   };
+  walk = current;
   navigator.storage?.persist?.().catch(() => {});
   $('toast').hidden = true;
   $('idle').hidden = true;
   $('recording').hidden = false;
   setFollowing(true);
-  tracker.start();
+  const sensor = Pedometer.allow();
+  tracker.start(sensor);
+  sensor.then((allowed) => {
+    if (walk !== current) return;
+    if (allowed) pedometer.start();
+    else if ($('toast').hidden) toast('Χωρίς άδεια για την κίνηση, τα βήματα υπολογίζονται περίπου, από την απόσταση.');
+  });
   renderWalk();
 }
 
@@ -213,13 +237,18 @@ async function savePoints(points) {
       newSegment(true);
       append(walk.last);
     }
-    if (!p.breakBefore && walk.last) track.meters += distance(walk.last, p);
+    if (!p.breakBefore && walk.last) {
+      track.meters += distance(walk.last, p);
+      me.face(walk.last, p);
+    }
     append(p);
     walk.last = p;
     track.endedAt = p.t;
     touched.add(walk.segment);
   }
   tracks.set(track.id, track);
+  // Χωρίς αισθητήρα το ανθρωπάκι περπατά όσο έρχονται νέα σημεία.
+  if (track.steps === undefined && !inPocket) me.walk(6000);
   renderWalk();
   try {
     await store.saveTrackWithSegments(track, [...touched]);
@@ -242,6 +271,8 @@ const segmentId = (trackId, index) => `${trackId}:${String(index).padStart(5, '0
 
 function stopWalk({ quiet = false } = {}) {
   tracker.stop();
+  pedometer.stop();
+  me.stand();
   clearInterval(walk.timer);
   const { track } = walk;
   walk = null;
@@ -251,7 +282,7 @@ function stopWalk({ quiet = false } = {}) {
   if (tracks.has(track.id)) {
     delete track.open;
     store.saveTrack(track);
-    toast(`Η βόλτα αποθηκεύτηκε: ${formatDistance(track.meters)}`);
+    toast(`Η βόλτα αποθηκεύτηκε: ${formatDistance(track.meters)}, ${formatSteps([track])}`);
   } else if (!quiet) {
     toast('Δεν γράφτηκε διαδρομή. Περπάτησε λίγο σε ανοιχτό χώρο πριν πατήσεις τέλος.');
   }
@@ -261,6 +292,7 @@ function stopWalk({ quiet = false } = {}) {
 function renderWalk() {
   if (!walk) return;
   $('walk-distance').textContent = $('pocket-distance').textContent = formatDistance(walk.track.meters);
+  $('walk-steps').textContent = $('pocket-steps').textContent = formatSteps([walk.track]);
   if (!inPocket) $('walk-time').textContent = formatDuration(Date.now() - walk.startedAt);
 }
 
@@ -270,6 +302,7 @@ let dimTimer, holdTimer;
 
 function enterPocket() {
   inPocket = true;
+  me.stand();
   $('map').style.visibility = 'hidden'; // χωρίς σχεδίαση χάρτη, λιγότερη μπαταρία
   $('pocket').hidden = false;
   $('panel').inert = true;
@@ -286,10 +319,7 @@ function leavePocket() {
   if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
   fog.draw();
   renderWalk();
-  if (marker) {
-    const { lng, lat } = marker.getLngLat();
-    showMe({ lon: lng, lat });
-  }
+  if (me.position) showMe(me.position);
 }
 
 function wakePocket() {
@@ -324,14 +354,12 @@ function setupPocket() {
 
 function renderTotals() {
   const today = new Date(Date.now()).toDateString();
-  let todayMeters = 0;
-  let total = 0;
-  for (const t of tracks.values()) {
-    total += t.meters;
-    if (t.startedAt && new Date(t.startedAt).toDateString() === today) todayMeters += t.meters;
+  const all = [...tracks.values()];
+  const recent = all.filter((t) => t.startedAt && new Date(t.startedAt).toDateString() === today);
+  for (const [id, list] of [['today', recent], ['total', all]]) {
+    $(id).textContent = formatDistance(list.reduce((sum, t) => sum + t.meters, 0));
+    $(`${id}-steps`).textContent = formatSteps(list);
   }
-  $('today').textContent = formatDistance(todayMeters);
-  $('total').textContent = formatDistance(total);
 }
 
 const TRASH = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9.500 7V4.500h5V7M6.500 7l1 12.500h9l1-12.500M10.500 11v5M13.500 11v5"/></svg>';
@@ -351,7 +379,7 @@ function renderWalks() {
     const title = document.createElement('strong');
     title.textContent = track.name || day;
     const detail = document.createElement('span');
-    detail.textContent = track.name && track.startedAt ? `${day}, ${time}` : time;
+    detail.textContent = `${track.name && track.startedAt ? `${day}, ${time}` : time}, ${formatSteps([track])}`;
     open.append(title, detail);
     open.onclick = () => {
       $('walks').close();
@@ -435,7 +463,7 @@ async function importFiles(files) {
   for (const file of files) {
     try {
       const { own, tracks: found } = parseGpx(await file.text());
-      for (const { name, key, segments } of found) {
+      for (const { name, key, steps, segments } of found) {
         if (known.has(key)) {
           duplicates++;
           continue;
@@ -445,7 +473,7 @@ async function importFiles(files) {
           vehicles++;
           continue;
         }
-        const track = await saveImported(name, key, lines);
+        const track = await saveImported(name, key, lines, steps);
         known.add(key);
         added.push(track);
       }
@@ -467,7 +495,7 @@ async function importFiles(files) {
   toast(parts.join(' '));
 }
 
-async function saveImported(name, key, lines) {
+async function saveImported(name, key, lines, steps) {
   const id = crypto.randomUUID();
   const segments = [];
   let meters = 0;
@@ -479,6 +507,7 @@ async function saveImported(name, key, lines) {
     for (let i = 1; i < line.length; i++) meters += distance(line[i - 1], line[i]);
   }
   const track = { id, key, source: 'gpx', name, startedAt: lines[0][0].t, endedAt: lines.at(-1).at(-1).t, meters };
+  if (steps !== undefined) track.steps = steps;
   await store.saveTrackWithSegments(track, segments);
   addToMap(track, segments);
   return track;
@@ -495,7 +524,7 @@ async function backup() {
     if (s.continues) own.at(-1).push(...points.slice(1));
     else own.push(points);
   }
-  const gpx = buildGpx([...tracks.values()].map((t) => ({ key: t.key, name: t.name, lines: lines.get(t.id) })));
+  const gpx = buildGpx([...tracks.values()].map((t) => ({ key: t.key, name: t.name, steps: t.steps, lines: lines.get(t.id) })));
   const day = new Date(Date.now()).toISOString().slice(0, 10);
   const file = new File([gpx], `fog-walk-${day}.gpx`, { type: 'application/gpx+xml' });
   if (navigator.canShare?.({ files: [file] })) {

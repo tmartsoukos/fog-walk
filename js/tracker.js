@@ -18,13 +18,17 @@ export class Tracker {
     });
   }
 
-  start() {
+  /** @param {Promise} [ready] το GPS ξεκινά μετά από αυτό, ώστε να μη βγουν δύο ερωτήσεις άδειας μαζί */
+  async start(ready) {
     this.active = true;
-    this.filter = new WalkFilter();
+    const filter = (this.filter = new WalkFilter());
     this.lastFixAt = Date.now();
     this.on.onStatus('searching');
+    this.#keepAwake(); // αμέσως, γιατί το iPhone το δέχεται μόνο μέσα από άγγιγμα
+    await ready;
+    if (!this.active || this.filter !== filter) return; // πάτησε τέλος στο μεταξύ
+    this.lastFixAt = Date.now();
     this.#watch();
-    this.#keepAwake();
   }
 
   stop() {

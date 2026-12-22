@@ -1,12 +1,13 @@
 // Τα δικά μας αρχεία αναγνωρίζονται από το creator και επαναφέρονται χωρίς φίλτρο.
 const CREATOR = 'fog-walk';
+const NAMESPACE = 'https://tmartsoukos.github.io/fog-walk/';
 
 const childText = (node, tag) => {
   for (const c of node.children) if (c.localName === tag) return c.textContent.trim();
   return '';
 };
 
-/** @returns {{own: boolean, tracks: {name: string, key: string, segments: {lon, lat, t}[][]}[]}} */
+/** @returns {{own: boolean, tracks: {name: string, key: string, steps?: number, segments: {lon, lat, t}[][]}[]}} */
 export function parseGpx(text) {
   const doc = new DOMParser().parseFromString(text, 'application/xml');
   const gpx = doc.documentElement;
@@ -20,11 +21,14 @@ export function parseGpx(text) {
       .map((seg) => [...seg.getElementsByTagNameNS('*', 'trkpt')].map(readPoint).filter(Boolean))
       .filter((seg) => seg.length);
     if (!segments.length) continue;
-    tracks.push({
+    const track = {
       name: childText(trk, 'name'),
       key: (own && childText(trk, 'desc')) || fingerprint(segments),
       segments,
-    });
+    };
+    const steps = own ? parseInt(trk.getElementsByTagNameNS(NAMESPACE, 'steps')[0]?.textContent, 10) : NaN;
+    if (steps >= 0) track.steps = steps;
+    tracks.push(track);
   }
   if (!tracks.length) throw new Error('Το αρχείο δεν περιέχει διαδρομή.');
   return { own, tracks };
@@ -47,7 +51,7 @@ function fingerprint(segments) {
 
 const escape = (s) => String(s).replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`);
 
-/** @param {{key: string, name: string, lines: {lon, lat, t}[][]}[]} tracks */
+/** @param {{key: string, name: string, steps?: number, lines: {lon, lat, t}[][]}[]} tracks */
 export function buildGpx(tracks) {
   const out = [
     '<?xml version="1.0" encoding="UTF-8"?>',
@@ -55,6 +59,7 @@ export function buildGpx(tracks) {
   ];
   for (const track of tracks) {
     out.push(`<trk><name>${escape(track.name)}</name><desc>${escape(track.key)}</desc>`);
+    if (track.steps !== undefined) out.push(`<extensions><steps xmlns="${NAMESPACE}">${track.steps}</steps></extensions>`);
     for (const line of track.lines) {
       out.push('<trkseg>');
       for (const p of line) {

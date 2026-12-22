@@ -21,6 +21,7 @@
   --mist: #96a1a5;
   --ochre: #eba91f; /* οι προσόψεις της Gamla Stan */
   --falu: #97291c; /* το κόκκινο των σουηδικών σπιτιών */
+  --skin: #f4cfa9;
   --gutter: 20px;
   --safe-bottom: max(16px, env(safe-area-inset-bottom));
 }
@@ -59,14 +60,39 @@ label:has(+ input:focus-visible) { outline: 3px solid var(--ochre); outline-offs
 .fog { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
 .maplibregl-ctrl-top-right { top: env(safe-area-inset-top); }
 
-.me {
-  width: 24px;
-  height: 24px;
-  border: 4px solid #fff;
-  border-radius: 50%;
-  background: var(--ochre);
-  box-shadow: 0 0 0 2.5px var(--ink);
+/* Το ανθρωπάκι. Οι αρθρώσεις είναι σε μονάδες του viewBox: γοφός 24,41, γόνατο 24,49, ώμος 24,28. */
+.me { width: 48px; height: 64px; pointer-events: none; }
+.me svg { display: block; width: 100%; height: 100%; overflow: visible; stroke: var(--ink); transition: transform 240ms; }
+.me.west svg { transform: scaleX(-1); }
+.me .ground { fill: #fff; }
+.me .coat { fill: var(--ochre); }
+.me .pack, .me .boot, .me .mitten { fill: var(--falu); }
+.me .boot, .me .mitten { stroke-width: 1.5; }
+.me .skin { fill: var(--skin); stroke-width: 1.5; }
+.me .eye { fill: var(--ink); stroke: none; }
+.me .limb { stroke-width: 5.5; }
+.me .back .limb { stroke: var(--ink-soft); }
+.me .cuff { stroke-width: 7.5; }
+.me .sleeve { stroke: #d8950f; stroke-width: 4; }
+.me .leg { transform-origin: 24px 41px; }
+.me .shin { transform-origin: 24px 49px; }
+.me .arm { transform-origin: 24px 28px; }
+.me .leg.front { transform: rotate(-9deg); }
+.me .leg.back { transform: rotate(9deg); }
+.me .arm.front { transform: rotate(6deg); }
+.me .arm.back { transform: rotate(-14deg); }
+
+@media (prefers-reduced-motion: no-preference) {
+  .me.walking .leg { animation: leg 1.05s linear infinite; }
+  .me.walking .shin { animation: shin 1.05s linear infinite; }
+  .me.walking .arm { animation: arm 1.05s ease-in-out infinite; }
+  .me.walking .back, .me.walking .back .shin { animation-delay: -0.525s; }
+  .me.walking .body { animation: bob 0.525s ease-in-out infinite; }
 }
+@keyframes leg { 0%, 100% { transform: rotate(-28deg); } 50% { transform: rotate(28deg); } }
+@keyframes shin { 0%, 45%, 100% { transform: rotate(0); } 72% { transform: rotate(48deg); } }
+@keyframes arm { 0%, 100% { transform: rotate(30deg); } 50% { transform: rotate(-30deg); } }
+@keyframes bob { 0%, 100% { transform: translateY(1.5px); } 50% { transform: translateY(0); } }
 
 /* Κουμπιά */
 .primary, .secondary, .dark {
@@ -131,13 +157,15 @@ svg .fill { fill: currentColor; stroke: none; }
 .figures {
   display: flex;
   justify-content: space-between;
-  align-items: end;
+  align-items: start;
+  gap: 16px;
   margin-bottom: 14px;
 }
 .figures dt { color: var(--ink-soft); font-size: 16px; }
-.figures dd { font-size: 24px; font-weight: 600; line-height: 1.2; font-variant-numeric: tabular-nums; }
-.figures div:first-child dd { font-size: 40px; font-weight: 700; letter-spacing: -0.02em; line-height: 1.05; }
+.figures dd { font-size: 24px; font-weight: 600; line-height: 44px; font-variant-numeric: tabular-nums; }
+.figures div:first-child dd:not(.steps) { font-size: 40px; font-weight: 700; letter-spacing: -0.02em; }
 .figures div:last-child { text-align: right; }
+.figures dd.steps { font-size: 18px; line-height: 1.3; }
 #status { min-height: 1.45em; margin: -6px 0 12px; font-size: 16px; }
 .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 
@@ -237,6 +265,7 @@ dialog::backdrop { background: rgb(23 48 44 / 0.35); }
 #pocket-content { display: grid; justify-items: center; gap: 28px; padding: 24px; text-align: center; transition: opacity 600ms; }
 #pocket.dark-out #pocket-content { opacity: 0; }
 #pocket-distance { font-size: 40px; font-weight: 700; font-variant-numeric: tabular-nums; }
+#pocket-steps { font-size: 20px; font-variant-numeric: tabular-nums; }
 #pocket-unlock {
   position: relative;
   display: grid;
@@ -261,7 +290,8 @@ dialog::backdrop { background: rgb(23 48 44 / 0.35); }
 #pocket-note { max-width: 26ch; font-size: 16px; }
 
 @media (max-height: 700px) {
-  .figures div:first-child dd { font-size: 34px; }
+  .figures div:first-child dd:not(.steps) { font-size: 34px; }
+  .figures dd { line-height: 38px; }
   .primary, .secondary, .dark { min-height: 54px; }
   #welcome h1 { font-size: 27px; }
   html, body { font-size: 16px; }
