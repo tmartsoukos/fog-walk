@@ -1,0 +1,274 @@
+@font-face {
+  font-family: Commissioner;
+  src: url(vendor/commissioner-greek.woff2) format('woff2');
+  font-weight: 100 900;
+  font-display: swap;
+  unicode-range: U+0370-0377, U+037A-037F, U+0384-038A, U+038C, U+038E-03A1, U+03A3-03FF;
+}
+@font-face {
+  font-family: Commissioner;
+  src: url(vendor/commissioner-latin.woff2) format('woff2');
+  font-weight: 100 900;
+  font-display: swap;
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+2000-206F, U+20AC, U+2122, U+2212;
+}
+
+:root {
+  --ink: #17302c;
+  --ink-soft: #48605b;
+  --paper: #f3f6f4;
+  --line: #c6d0cd;
+  --mist: #96a1a5;
+  --ochre: #eba91f; /* οι προσόψεις της Gamla Stan */
+  --falu: #97291c; /* το κόκκινο των σουηδικών σπιτιών */
+  --gutter: 20px;
+  --safe-bottom: max(16px, env(safe-area-inset-bottom));
+}
+
+* { box-sizing: border-box; margin: 0; }
+[hidden] { display: none !important; }
+
+html, body {
+  height: 100%;
+  overflow: hidden;
+  overscroll-behavior: none;
+  background: var(--mist);
+  color: var(--ink);
+  font: 400 17px/1.45 Commissioner, system-ui, sans-serif;
+  -webkit-text-size-adjust: 100%;
+  -webkit-tap-highlight-color: transparent;
+}
+
+h1, h2 { line-height: 1.15; text-wrap: balance; }
+button, label.secondary { touch-action: manipulation; user-select: none; -webkit-user-select: none; }
+:focus-visible { outline: 3px solid var(--ochre); outline-offset: 3px; }
+
+label:has(+ input:focus-visible) { outline: 3px solid var(--ochre); outline-offset: 3px; }
+[tabindex="-1"]:focus { outline: none; }
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+/* Χάρτης */
+#map { position: fixed; inset: 0; background: var(--mist); }
+.fog { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.maplibregl-ctrl-top-right { top: env(safe-area-inset-top); }
+
+.me {
+  width: 24px;
+  height: 24px;
+  border: 4px solid #fff;
+  border-radius: 50%;
+  background: var(--ochre);
+  box-shadow: 0 0 0 2.5px var(--ink);
+}
+
+/* Κουμπιά */
+.primary, .secondary, .dark {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  min-height: 60px;
+  padding: 8px 16px;
+  border: 2px solid transparent;
+  border-radius: 14px;
+  font: inherit;
+  font-size: 19px;
+  font-weight: 650;
+  text-align: center;
+  line-height: 1.2;
+  cursor: pointer;
+}
+.primary { background: var(--ochre); color: var(--ink); }
+.dark { background: var(--ink); color: #fff; }
+.secondary { background: none; border-color: var(--ink); color: var(--ink); }
+.primary:active, .secondary:active, .dark:active, .round:active { transform: scale(0.97); }
+
+.round {
+  display: grid;
+  place-items: center;
+  width: 52px;
+  height: 52px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: var(--paper);
+  color: var(--ink);
+  cursor: pointer;
+}
+.round svg { width: 26px; height: 26px; }
+svg { fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+svg .fill { fill: currentColor; stroke: none; }
+#locate[aria-pressed='true'] { background: var(--ink); color: var(--ochre); }
+
+/* Κάτω μέρος */
+#panel {
+  position: fixed;
+  inset: auto 0 0;
+  max-width: 560px;
+  margin-inline: auto;
+}
+.side {
+  display: flex;
+  flex-direction: column;
+  align-items: end;
+  gap: 12px;
+  padding: 0 16px 16px;
+  pointer-events: none;
+}
+.side button { pointer-events: auto; }
+#idle, #recording {
+  padding: 16px var(--gutter) var(--safe-bottom);
+  border-radius: 24px 24px 0 0;
+  background: var(--paper);
+}
+.figures {
+  display: flex;
+  justify-content: space-between;
+  align-items: end;
+  margin-bottom: 14px;
+}
+.figures dt { color: var(--ink-soft); font-size: 16px; }
+.figures dd { font-size: 24px; font-weight: 600; line-height: 1.2; font-variant-numeric: tabular-nums; }
+.figures div:first-child dd { font-size: 40px; font-weight: 700; letter-spacing: -0.02em; line-height: 1.05; }
+.figures div:last-child { text-align: right; }
+#status { min-height: 1.45em; margin: -6px 0 12px; font-size: 16px; }
+.pair { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+
+/* Μηνύματα */
+#toast {
+  position: fixed;
+  z-index: 5;
+  inset: calc(12px + env(safe-area-inset-top)) 12px auto;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  max-width: 536px;
+  margin-inline: auto;
+  padding: 14px 16px;
+  border: 0;
+  border-radius: 14px;
+  background: var(--ink);
+  color: #fff;
+  font-size: 16px;
+  line-height: 1.35;
+}
+#toast p { flex: 1; }
+#toast button {
+  min-height: 44px;
+  padding: 0 12px;
+  border: 0;
+  background: none;
+  color: var(--ochre);
+  font: inherit;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+/* Φύλλα */
+dialog {
+  width: 100%;
+  max-width: 560px;
+  max-height: calc(100dvh - env(safe-area-inset-top) - 24px);
+  margin: auto auto 0;
+  padding: 26px var(--gutter) var(--safe-bottom);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border: 0;
+  border-radius: 24px 24px 0 0;
+  background: var(--paper);
+  color: var(--ink);
+}
+dialog[open] { animation: rise 320ms cubic-bezier(0.2, 0.8, 0.2, 1); }
+dialog::backdrop { background: rgb(23 48 44 / 0.35); }
+@keyframes rise { from { transform: translateY(40%); opacity: 0; } }
+.quiet { color: var(--ink-soft); font-size: 15px; }
+
+#welcome::backdrop { background: none; }
+#welcome h1 { margin-bottom: 10px; font-size: 32px; font-weight: 750; letter-spacing: -0.02em; }
+#install { margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--line); }
+#install h2 { margin-bottom: 8px; font-size: 20px; font-weight: 700; }
+#install ol { margin-bottom: 8px; padding-left: 1.3em; }
+#install li { margin-bottom: 4px; padding-left: 4px; }
+#install-now { margin-top: 12px; }
+#welcome .quiet { margin: 14px 0 16px; }
+
+#walks { padding-top: 14px; }
+#walks header { display: flex; align-items: center; justify-content: space-between; }
+#walks h2 { font-size: 26px; font-weight: 750; letter-spacing: -0.01em; }
+#walks header .round { margin-right: -12px; background: none; }
+#walk-list { padding: 0; list-style: none; }
+#walk-list li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 64px;
+  border-bottom: 1px solid var(--line);
+}
+#walk-list .open { flex: 1; min-width: 0; min-height: 60px; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+#walk-list .open strong { display: block; overflow: hidden; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+#walk-list .open span { color: var(--ink-soft); font-size: 15px; }
+#walk-list .km { font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+#walk-list .delete { width: 48px; height: 48px; margin-right: -12px; background: none; color: var(--falu); }
+#walk-list .delete svg { width: 22px; height: 22px; }
+#no-walks { margin: 12px 0 4px; }
+#walks footer { display: grid; gap: 12px; margin-top: 20px; }
+
+/* Τσέπη: μαύρο, για να μη δουλεύουν τα pixel της οθόνης */
+#pocket {
+  position: fixed;
+  z-index: 10;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  background: #000;
+  color: #b9c4c2;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+#pocket-content { display: grid; justify-items: center; gap: 28px; padding: 24px; text-align: center; transition: opacity 600ms; }
+#pocket.dark-out #pocket-content { opacity: 0; }
+#pocket-distance { font-size: 40px; font-weight: 700; font-variant-numeric: tabular-nums; }
+#pocket-unlock {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 170px;
+  height: 170px;
+  padding: 26px;
+  border: 0;
+  border-radius: 50%;
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-size: 17px;
+  font-weight: 600;
+  line-height: 1.25;
+  touch-action: none;
+}
+#pocket-unlock svg { position: absolute; inset: 0; transform: rotate(-90deg); stroke-width: 4; opacity: 0.9; }
+#pocket-unlock circle:first-child { opacity: 0.35; }
+#pocket-unlock .progress { stroke: var(--ochre); stroke-dasharray: 1; stroke-dashoffset: 1; opacity: 0; }
+#pocket-unlock.holding .progress { opacity: 1; stroke-dashoffset: 0; transition: stroke-dashoffset 2s linear; }
+#pocket-note { max-width: 26ch; font-size: 16px; }
+
+@media (max-height: 700px) {
+  .figures div:first-child dd { font-size: 34px; }
+  .primary, .secondary, .dark { min-height: 54px; }
+  #welcome h1 { font-size: 27px; }
+  html, body { font-size: 16px; }
+  dialog { padding-top: 20px; }
+  #install { margin-top: 12px; padding-top: 12px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  dialog[open] { animation: none; }
+  #pocket-content { transition: none; }
+}
