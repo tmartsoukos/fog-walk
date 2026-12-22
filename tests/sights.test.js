@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { AREAS, SIGHTS } from '../js/sights-data.js';
-import { KINDS, collect, metersTo } from '../js/sights.js';
+import { KINDS, collect, metersTo, nearest } from '../js/sights.js';
 
 const LAT = 59.325;
 const LON = 18.07;
@@ -25,6 +25,37 @@ test('απόσταση από κτίριο, δρομάκι και άγαλμα',
   close(metersTo(alley, ...at(312, 40)), 12);
   close(metersTo(alley, ...at(300, 100)), 20); // ένα δρομάκι δεν έχει «μέσα»
   close(metersTo(statue, ...at(3, 304)), 5);
+});
+
+const here = (x, y) => ({ lon: at(x, y)[0], lat: at(x, y)[1] });
+const angle = (actual, expected) => assert.ok(Math.abs(((actual - expected + 540) % 360) - 180) < 1, `${actual}° αντί για ${expected}°`);
+
+test('ο οδηγός δείχνει το κοντινότερο, με απόσταση και κατεύθυνση από την άκρη του', () => {
+  let near = nearest(all, here(50, -60)); // νότια από την πρόσοψη του τετραγώνου
+  assert.equal(near.sight.id, 'square');
+  close(near.meters, 60);
+  angle(near.angle, 0);
+  near = nearest(all, here(340, 40));
+  assert.equal(near.sight.id, 'alley');
+  close(near.meters, 40);
+  angle(near.angle, 270);
+  near = nearest(all, here(-100, 200));
+  assert.equal(near.sight.id, 'statue');
+  angle(near.angle, 45);
+  assert.equal(nearest(all, here(50, 50)).meters, 0);
+});
+
+test('ο οδηγός σωπαίνει όταν δεν υπάρχει τίποτα σε απόσταση περπατήματος', () => {
+  assert.equal(nearest([], here(0, 0)), null);
+  assert.equal(nearest(all, here(0, -5000)), null);
+  assert.equal(nearest(SIGHTS, { lon: 23.7275, lat: 37.9838 }), null); // Αθήνα
+});
+
+test('ο οδηγός δεν αλλάζει γνώμη για λίγα μέτρα', () => {
+  const [near, far] = [here(190, 40), here(240, 40)]; // στη μέση ανάμεσα σε τετράγωνο και δρομάκι είναι το 200
+  assert.equal(nearest(all, near).sight.id, 'square');
+  assert.equal(nearest(all, near, 'alley').sight.id, 'alley');
+  assert.equal(nearest(all, far, 'square').sight.id, 'alley');
 });
 
 test('κερδίζεις ό,τι πέρασες δίπλα του, και τίποτα πιο μακριά', () => {

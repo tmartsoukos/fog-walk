@@ -4,6 +4,8 @@ import { distance } from './geo.js';
 const GLIDE = 900; // ms, λίγο λιγότερο από τον χρόνο ανάμεσα σε δύο στίγματα
 const MAX_GLIDE = 60; // m, μεγαλύτερο άλμα δεν είναι περπάτημα
 const GROUND = 6; // px από το κάτω άκρο της εικόνας μέχρι εκεί που πατάει
+const REST = 120_000; // ms ακινησίας ώσπου να καθίσει
+const JOY = 2600; // ms χαράς για κάθε σφραγίδα
 
 const leg = (side) => `
   <g class="leg ${side}"><path class="limb" d="M24 41v8"/>
@@ -23,6 +25,7 @@ const FIGURE = `
     <path class="coat" d="M23.500 5.500C16 5.500 12.500 10.500 13 16c.4 5 4 9 9.500 9H28c4-1 6.500-4.500 6.500-9 0-6-4.500-10.500-11-10.500z"/>
     <ellipse class="skin" cx="29" cy="16.200" rx="4.800" ry="5.800"/>
     <circle class="eye" cx="30.800" cy="15.600" r="1.100"/>
+    <g class="scarf"><path class="knit-edge" d="M16.500 25q8 3.800 14.500.3M28 27.500l1.200 7.500"/><path class="knit" d="M16.500 25q8 3.800 14.500.3M28 27.500l1.200 7.500"/></g>
     ${arm('front')}
   </g>
 </svg>`;
@@ -35,6 +38,8 @@ export class Walker {
   #marker;
   #frame;
   #standTimer;
+  #restTimer;
+  #joyTimer;
 
   constructor(map) {
     this.#map = map;
@@ -50,7 +55,10 @@ export class Walker {
     const first = !this.position;
     this.position = { lon, lat };
     cancelAnimationFrame(this.#frame);
-    if (first) return void this.#marker.setLngLat([lon, lat]).addTo(this.#map);
+    if (first) {
+      this.#marker.setLngLat([lon, lat]).addTo(this.#map);
+      return this.stir();
+    }
 
     const from = this.#marker.getLngLat();
     const far = distance({ lon: from.lng, lat: from.lat }, this.position) > MAX_GLIDE;
@@ -73,8 +81,24 @@ export class Walker {
     if (Math.abs(east) > 0.5 * Math.abs(to.lat - from.lat)) this.element.classList.toggle('west', east < 0);
   }
 
+  /** Κάτι κουνήθηκε: αν κάθεται σηκώνεται, και θα ξανακαθίσει μετά από ώρα ακινησίας. */
+  stir() {
+    this.element.classList.remove('sitting');
+    clearTimeout(this.#restTimer);
+    this.#restTimer = setTimeout(() => this.element.classList.add('sitting'), REST);
+  }
+
+  /** Χοροπηδά με τα χέρια ψηλά. */
+  cheer() {
+    this.stir();
+    this.element.classList.add('happy');
+    clearTimeout(this.#joyTimer);
+    this.#joyTimer = setTimeout(() => this.element.classList.remove('happy'), JOY);
+  }
+
   /** Περπατά για τόσα ms, εκτός αν στο μεταξύ έρθει νέο βήμα. */
   walk(ms) {
+    this.stir();
     this.element.classList.add('walking');
     clearTimeout(this.#standTimer);
     this.#standTimer = setTimeout(() => this.stand(), ms);

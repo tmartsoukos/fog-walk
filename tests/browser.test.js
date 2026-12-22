@@ -1,6 +1,6 @@
 import test, { before, after, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { chromium, serve } from './helpers.js';
+import { chromium, contrast, rgb, serve } from './helpers.js';
 
 let server, browser, context, page;
 before(async () => {
@@ -196,16 +196,6 @@ test('ομίχλη: με 50.000 σημεία ο χάρτης μένει ομαλ
 
 const repaint = (value, layer, property, sky) =>
   page.evaluate(async (args) => (await import('/fog-walk/js/palette.js')).repaint(...args), [value, layer, property, sky]);
-const rgb = (text) => text.match(/[\d.]+/g).map(Number);
-/** Λόγος αντίθεσης WCAG ανάμεσα σε δύο χρώματα. */
-function contrast(a, b) {
-  const light = (text) => {
-    const [r, g, bl] = rgb(text).map((v) => ((v /= 255) <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4));
-    return 0.2126 * r + 0.7152 * g + 0.0722 * bl;
-  };
-  const [x, y] = [light(a), light(b)].sort((p, q) => q - p);
-  return (x + 0.05) / (y + 0.05);
-}
 
 test('παλέτα: τη μέρα ο χάρτης κρατά τα χρώματά του, ακόμα και μέσα σε εκφράσεις', async () => {
   const day = { dark: 0, snow: false };

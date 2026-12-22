@@ -1,5 +1,6 @@
 import { mercator, pixelsPerMeter } from './geo.js';
 import { mix } from './palette.js';
+import { tracePath } from './route.js';
 
 const TILE = 512;
 const REVEAL_RADIUS = 25; // μ. γύρω από κάθε βήμα
@@ -58,31 +59,8 @@ export function drawFog(ctx, view, segments, dark = 0) {
   drawMist(ctx, view, cx * world, cy * world);
 
   // Ένα ενιαίο path, ώστε οι επικαλύψεις να μη σκουραίνουν την άκρη.
-  const path = new Path2D();
-  const margin = (radius * EDGE) / world;
-  const left = cx - width / 2 / world - margin;
-  const right = cx + width / 2 / world + margin;
-  const top = cy - height / 2 / world - margin;
-  const bottom = cy + height / 2 / world + margin;
-  const skip = Math.max(1.5, radius * 0.15) ** 2; // σημεία πιο κοντά από αυτό δεν αλλάζουν την εικόνα
-  let any = false;
-  for (const { xy, box } of segments) {
-    if (box[2] < left || box[0] > right || box[3] < top || box[1] > bottom) continue;
-    any = true;
-    let px = (xy[0] - cx) * world + width / 2;
-    let py = (xy[1] - cy) * world + height / 2;
-    path.moveTo(px, py);
-    path.lineTo(px + 0.01, py); // μοναδικό σημείο: δίνει κύκλο
-    for (let i = 2; i < xy.length; i += 2) {
-      const x = (xy[i] - cx) * world + width / 2;
-      const y = (xy[i + 1] - cy) * world + height / 2;
-      if ((x - px) ** 2 + (y - py) ** 2 < skip && i < xy.length - 2) continue;
-      path.lineTo(x, y);
-      px = x;
-      py = y;
-    }
-  }
-  if (any) {
+  const path = tracePath(view, segments, { margin: radius * EDGE, skip: Math.max(1.5, radius * 0.15) });
+  if (path) {
     ctx.globalCompositeOperation = 'destination-out';
     ctx.lineCap = ctx.lineJoin = 'round';
     ctx.strokeStyle = '#000';
@@ -178,6 +156,10 @@ export class FogLayer {
     if (dark === this.#dark) return;
     this.#dark = dark;
     this.draw();
+  }
+
+  get dark() {
+    return this.#dark;
   }
 
   /** Προσθέτει σημείο και αφήνει την ομίχλη να υποχωρήσει ως εκεί. */

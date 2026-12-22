@@ -1,4 +1,5 @@
 import { Marker } from '../vendor/maplibre-gl.mjs';
+import { group, mercator } from './geo.js';
 import { KINDS } from './sights.js';
 import { AREAS, SIGHTS } from './sights-data.js';
 
@@ -39,6 +40,20 @@ export function stampSvg(sight, t) {
     <g class="icon">${ICONS[sight.kind]}</g>
     <text class="date" y="45.500">${stampDate(t)}</text>
   </svg>`;
+}
+
+/** Το σήμα ενός αξιοθέατου, χωρίς γράμματα. */
+const iconSvg = (sight, attributes) => `<svg ${attributes} viewBox="-30 -30 60 60" aria-hidden="true"><circle r="27"/><g class="icon">${ICONS[sight.kind]}</g></svg>`;
+
+/** Το ίδιο σήμα ως αυτόνομη εικόνα, για να μπει σε καμβά. */
+export async function iconImage(sight) {
+  const css = getComputedStyle(document.documentElement);
+  const color = (name) => css.getPropertyValue(`--${name}`).trim();
+  const look = `xmlns="http://www.w3.org/2000/svg" width="120" height="120" fill="none" stroke="${color(`ink-${INK[sight.kind]}`)}" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"`;
+  const image = new Image();
+  image.src = `data:image/svg+xml,${encodeURIComponent(iconSvg(sight, look))}`;
+  await image.decode();
+  return image;
 }
 
 /** Η άδεια θέση για ένα αξιοθέατο που δεν έχει βρεθεί. */
@@ -84,18 +99,32 @@ export function renderAlbum(container, found, onPick) {
   );
 }
 
-/** Τα σημάδια πάνω στον χάρτη: φως μέσα στην ομίχλη για τα κρυμμένα, σήμα για όσα βρέθηκαν. */
-export class SightMarks {
-  #marks = new Map();
+const GAP = { near: 38, far: 26 }; // px: το μέγεθος που έχει το σήμα στο styles.css, και λίγος αέρας
 
-  constructor(map, onPick) {
+/**
+ * Τα σημάδια πάνω στον χάρτη: φως μέσα στην ομίχλη για τα κρυμμένα, σήμα για όσα βρέθηκαν.
+ * Σήματα που θα έπεφταν το ένα πάνω στο άλλο μαζεύονται σε ένα, με τον αριθμό τους.
+ */
+export class SightMarks {
+  #map;
+  #marks = new Map();
+  #found = new Map();
+  #groups = new Map(); // id που φαίνεται -> όλα όσα εκπροσωπεί
+
+  /** @param handlers {onPick(sight), onGroup(sights)} */
+  constructor(map, { onPick, onGroup }) {
+    this.#map = map;
     for (const sight of SIGHTS) {
       const element = document.createElement('button');
       element.type = 'button';
       element.tabIndex = -1; // το πληκτρολόγιο τα βρίσκει όλα στο άλμπουμ
       element.className = 'sight';
       element.dataset.id = sight.id;
-      element.onclick = () => onPick(sight);
+      element.onclick = () => {
+        const sights = this.#groups.get(sight.id) ?? [sight];
+        if (sights.length > 1) onGroup(sights);
+        else onPick(sight);
+      };
       this.#marks.set(sight.id, element);
       new Marker({ element }).setLngLat(sight.at).addTo(map);
     }
@@ -103,19 +132,47 @@ export class SightMarks {
     const scale = () => {
       container.classList.toggle('far', map.getZoom() < 14);
       container.classList.toggle('very-far', map.getZoom() < 11.5);
+      this.#gather();
     };
     map.on('zoom', scale);
     scale();
   }
 
   update(found) {
+    this.#found = found;
     for (const sight of SIGHTS) {
       const element = this.#marks.get(sight.id);
       const seen = found.has(sight.id);
       if (element.childElementCount && element.classList.contains('seen') === seen) continue;
       element.classList.toggle('seen', seen);
-      element.setAttribute('aria-label', seen ? sight.name : `Κρυμμένο αξιοθέατο: ${KINDS[sight.kind]}`);
-      element.innerHTML = seen ? `<svg class="ink-${INK[sight.kind]}" viewBox="-30 -30 60 60" aria-hidden="true"><circle r="27"/><g class="icon">${ICONS[sight.kind]}</g></svg>` : '<i></i>';
+      delete element.dataset.count;
+      element.innerHTML = seen ? `${iconSvg(sight, `class="ink-${INK[sight.kind]}"`)}<b hidden></b>` : '<i></i>';
+      if (!seen) {
+        element.classList.remove('tucked');
+        element.setAttribute('aria-label', `Κρυμμένο αξιοθέατο: ${KINDS[sight.kind]}`);
+      }
+    }
+    this.#gather();
+  }
+
+  #gather() {
+    const zoom = this.#map.getZoom();
+    const world = 512 * 2 ** zoom;
+    const points = SIGHTS.filter((s) => this.#found.has(s.id)).map((sight) => {
+      const [x, y] = mercator(...sight.at);
+      return { sight, x: x * world, y: y * world };
+    });
+    this.#groups = new Map(group(points, zoom < 14 ? GAP.far : GAP.near).map((g) => [g[0].sight.id, g.map((p) => p.sight)]));
+    for (const { sight } of points) {
+      const element = this.#marks.get(sight.id);
+      const count = this.#groups.get(sight.id)?.length ?? 0;
+      if (element.dataset.count === String(count)) continue;
+      element.dataset.count = count;
+      element.classList.toggle('tucked', !count);
+      const badge = element.querySelector('b');
+      badge.hidden = count < 2;
+      badge.textContent = count;
+      element.setAttribute('aria-label', count > 1 ? `${count} σφραγίδες εδώ` : sight.name);
     }
   }
 }

@@ -1,5 +1,7 @@
 const NEAR = 30; // μ. από την άκρη του. Τόσο περίπου καθαρίζει και η ομίχλη.
 const SAMPLE = 15; // μ. ανάμεσα σε δύο ελέγχους πάνω στη διαδρομή
+const WALKABLE = 2000; // μ., πιο μακριά ο οδηγός δεν βοηθά
+const LOYALTY = 25; // μ. διαφορά για να αλλάξει στόχο ο οδηγός
 const M_PER_DEG = 111195;
 const RAD = Math.PI / 180;
 
@@ -21,32 +23,58 @@ export const KINDS = {
 };
 
 /**
- * Απόσταση σε μέτρα από το περίγραμμα ενός αξιοθέατου. Μέσα σε κτίριο ή πάρκο είναι 0.
- * Κλειστή γραμμή (ίδιο πρώτο και τελευταίο σημείο) σημαίνει έκταση, ανοιχτή δρόμο, ένα σημείο άγαλμα ή θέα.
+ * Το κοντινότερο σημείο στο περίγραμμα ενός αξιοθέατου: πόσα μέτρα απέχει, x ανατολικά και y βόρεια.
+ * Μέσα σε κτίριο ή πάρκο η απόσταση είναι 0. Κλειστή γραμμή (ίδιο πρώτο και τελευταίο σημείο)
+ * σημαίνει έκταση, ανοιχτή δρόμο, ένα σημείο άγαλμα ή θέα.
  */
-export function metersTo({ lines }, lon, lat) {
+function closest({ lines }, lon, lat) {
   const kx = M_PER_DEG * Math.cos(lat * RAD);
-  let best = Infinity;
+  const best = { meters: Infinity, x: 0, y: 0 };
+  const consider = (x, y) => {
+    const meters = Math.hypot(x, y);
+    if (meters < best.meters) Object.assign(best, { meters, x, y });
+  };
   let inside = false;
   for (const line of lines) {
     const n = line.length;
     const area = n >= 8 && line[0] === line[n - 2] && line[1] === line[n - 1];
     let ax = (line[0] - lon) * kx;
     let ay = (line[1] - lat) * M_PER_DEG;
-    if (n === 2) best = Math.min(best, Math.hypot(ax, ay));
+    if (n === 2) consider(ax, ay);
     for (let i = 2; i < n; i += 2) {
       const bx = (line[i] - lon) * kx;
       const by = (line[i + 1] - lat) * M_PER_DEG;
       const dx = bx - ax;
       const dy = by - ay;
       const part = Math.min(1, Math.max(0, -(ax * dx + ay * dy) / (dx * dx + dy * dy || 1)));
-      best = Math.min(best, Math.hypot(ax + part * dx, ay + part * dy));
+      consider(ax + part * dx, ay + part * dy);
       if (area && ay > 0 !== by > 0 && ax - (ay * dx) / dy > 0) inside = !inside;
       ax = bx;
       ay = by;
     }
   }
-  return inside ? 0 : best;
+  return inside ? { meters: 0, x: 0, y: 0 } : best;
+}
+
+/** Απόσταση σε μέτρα από το περίγραμμα ενός αξιοθέατου. */
+export const metersTo = (sight, lon, lat) => closest(sight, lon, lat).meters;
+
+/**
+ * Το κοντινότερο αξιοθέατο σε απόσταση περπατήματος, ή null.
+ * @param keep id που δείχνει ήδη ο οδηγός. Μένει, ώσπου κάποιο άλλο να είναι ξεκάθαρα πιο κοντά.
+ * @returns {{sight: object, meters: number, angle: number} | null} angle: μοίρες δεξιόστροφα από τον βορρά
+ */
+export function nearest(sights, { lon, lat }, keep) {
+  let best = null;
+  let shortest = WALKABLE;
+  for (const sight of sights) {
+    const { meters, x, y } = closest(sight, lon, lat);
+    const score = sight.id === keep ? meters - LOYALTY : meters;
+    if (score >= shortest) continue;
+    shortest = score;
+    best = { sight, meters, angle: (Math.atan2(x, y) / RAD + 360) % 360 };
+  }
+  return best;
 }
 
 /** Πλαίσιο [δύση, νότος, ανατολή, βορράς] που περιέχει κάθε σημείο αρκετά κοντά στο αξιοθέατο. */

@@ -20,3 +20,26 @@ export function mercator(lon, lat) {
   const s = Math.sin(lat * RAD);
   return [lon / 360 + 0.5, 0.5 - Math.log((1 + s) / (1 - s)) / (4 * Math.PI)];
 }
+
+const WINDS = ['βόρεια', 'βορειοανατολικά', 'ανατολικά', 'νοτιοανατολικά', 'νότια', 'νοτιοδυτικά', 'δυτικά', 'βορειοδυτικά'];
+/** Κατεύθυνση με λέξεις. Οι μοίρες μετρούν δεξιόστροφα από τον βορρά. */
+export const compass = (angle) => WINDS[((Math.round(angle / 45) % 8) + 8) % 8];
+
+/**
+ * Μαζεύει σημεία {x, y} που απέχουν λιγότερο από gap. Πρώτο σε κάθε ομάδα είναι αυτό που φαίνεται,
+ * και τα πρώτα απέχουν πάντα τουλάχιστον gap μεταξύ τους.
+ */
+export function group(points, gap) {
+  const groups = [];
+  for (const p of points) {
+    let best = null;
+    let nearest = gap;
+    for (const candidate of groups) {
+      const d = Math.hypot(candidate[0].x - p.x, candidate[0].y - p.y);
+      if (d < nearest) [best, nearest] = [candidate, d];
+    }
+    if (best) best.push(p);
+    else groups.push([p]);
+  }
+  return groups;
+}

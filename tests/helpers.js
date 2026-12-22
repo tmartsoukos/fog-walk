@@ -44,3 +44,14 @@ export async function serve() {
   const origin = `http://127.0.0.1:${server.address().port}`;
   return { origin, app: `${origin}/fog-walk/`, close: () => new Promise((r) => { server.closeAllConnections(); server.close(r); }) };
 }
+
+export const rgb = (text) => text.match(/[\d.]+/g).map(Number);
+/** Λόγος αντίθεσης WCAG ανάμεσα σε δύο χρώματα. */
+export function contrast(a, b) {
+  const light = (text) => {
+    const [r, g, bl] = rgb(text).map((v) => ((v /= 255) <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4));
+    return 0.2126 * r + 0.7152 * g + 0.0722 * bl;
+  };
+  const [x, y] = [light(a), light(b)].sort((p, q) => q - p);
+  return (x + 0.05) / (y + 0.05);
+}

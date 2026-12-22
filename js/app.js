@@ -1,15 +1,18 @@
 import * as maplibregl from '../vendor/maplibre-gl.mjs';
-import { distance, pixelsPerMeter } from './geo.js';
+import { compass, distance, pixelsPerMeter } from './geo.js';
 import { filterTrack } from './filter.js';
 import { FogLayer, FogSegment } from './fog.js';
+import { formatClock, formatDay, formatDistance, formatDuration, formatShortDay, formatSpan, formatSteps } from './format.js';
 import { buildGpx, parseGpx } from './gpx.js';
 import { MapPalette } from './palette.js';
-import { KINDS, collect } from './sights.js';
+import { walkPicture } from './picture.js';
+import { RouteLayer, boundsOf, sketchSvg } from './route.js';
+import { KINDS, collect, metersTo, nearest } from './sights.js';
 import { SIGHTS } from './sights-data.js';
 import { darkness, isWinter, sunAltitude } from './sky.js';
 import { Snow } from './snow.js';
-import { SightMarks, renderAlbum, stampSvg } from './stamps.js';
-import { Pedometer, estimateSteps } from './steps.js';
+import { SightMarks, iconImage, renderAlbum, stampSvg } from './stamps.js';
+import { Pedometer } from './steps.js';
 import { Store } from './store.js';
 import { Tracker, toFix } from './tracker.js';
 import { Walker } from './walker.js';
@@ -19,41 +22,17 @@ const STOCKHOLM = { lon: 18.0707, lat: 59.325, zoom: 14 };
 const WALK_ZOOM = 16;
 const ME_OFFSET = -80; // px πάνω από το κέντρο, γιατί το κάτω μέρος σκεπάζει τον χάρτη
 const MAX_POINTS = 500; // ανά τμήμα, ώστε κάθε αποθήκευση να μένει μικρή
+const THIN_AFTER = 10_000; // ms από την έναρξη ώσπου το πάνελ της βόλτας να γίνει λεπτή γραμμή
 
 const $ = (id) => document.getElementById(id);
 const tracks = new Map();
-let store, map, fog, me, marks, palette, snow;
+let store, map, fog, route, me, marks, palette, snow;
 let found = new Map(); // σφραγίδες: id αξιοθέατου -> {t, trackId}
 let walk = null; // η βόλτα που γράφεται τώρα
+let viewing = null; // η βόλτα που δείχνει η σύνοψη
 let following = false;
 let target = null; // πού κοιτάει ή πηγαίνει τώρα ο χάρτης {lon, lat, zoom}
 let inPocket = false;
-
-/* ---------- Μορφοποίηση ---------- */
-
-const formatDistance = (m) =>
-  m < 995
-    ? `${Math.round(m / 10) * 10} μ.`
-    : `${(m / 1000).toLocaleString('el-GR', { minimumFractionDigits: 1, maximumFractionDigits: 1 })} χλμ.`;
-/** Βόλτες χωρίς αισθητήρα, όπως όσες έρχονται από αρχείο, μετρούν με εκτίμηση από την απόσταση. */
-function formatSteps(list) {
-  let steps = 0;
-  let estimated = false;
-  for (const { steps: measured, meters } of list) {
-    steps += measured ?? estimateSteps(meters);
-    if (measured === undefined && meters > 0) estimated = true;
-  }
-  const text = (n) => `${n.toLocaleString('el-GR')} βήματα`;
-  return estimated ? `περίπου ${text(Math.round(steps / 10) * 10)}` : text(steps);
-}
-const formatClock = (t) => new Date(t).toLocaleTimeString('el-GR', { hour: '2-digit', minute: '2-digit', hour12: false });
-const formatDay = (t) => new Date(t).toLocaleDateString('el-GR', { weekday: 'long', day: 'numeric', month: 'long' });
-const formatDuration = (ms) => {
-  const s = Math.max(0, Math.floor(ms / 1000));
-  const [h, m] = [Math.floor(s / 3600), Math.floor(s / 60) % 60];
-  const tail = `${String(m).padStart(h ? 2 : 1, '0')}:${String(s % 60).padStart(2, '0')}`;
-  return h ? `${h}:${tail}` : tail;
-};
 
 /* ---------- Μηνύματα ---------- */
 
@@ -114,14 +93,18 @@ function createMap() {
     credit?.removeAttribute('open');
     credit?.classList.remove('maplibregl-compact-show');
   }, 6000);
-  map.on('dragstart', () => setFollowing(false));
+  map.on('dragstart', () => {
+    setFollowing(false);
+    if (walk) setThin(true); // κοιτάς τον χάρτη, άρα το πάνελ κάνει χώρο
+  });
   map.on('moveend', () => {
     const { lng, lat } = map.getCenter();
     localStorage.setItem('view', JSON.stringify({ lon: lng, lat, zoom: map.getZoom() }));
   });
   fog = new FogLayer(map);
+  route = new RouteLayer(map);
   palette = new MapPalette(map);
-  marks = new SightMarks(map, pickSight);
+  marks = new SightMarks(map, { onPick: pickSight, onGroup: openGroup });
   me = new Walker(map);
 }
 
@@ -138,6 +121,7 @@ function updateSky() {
   fog.setDarkness(dark);
   snow.set(winter && !inPocket);
   document.documentElement.toggleAttribute('data-night', dark > 0.5);
+  document.documentElement.toggleAttribute('data-winter', winter);
   document.querySelector('meta[name="theme-color"]').content = dark > 0.5 ? '#3a4854' : '#96a1a5';
 }
 
@@ -235,6 +219,7 @@ function announceStamps() {
     else openStamps();
   };
   $('found').hidden = false;
+  me.cheer();
   clearTimeout(foundTimer);
   foundTimer = setTimeout(dismissFound, 12_000);
 }
@@ -275,8 +260,16 @@ function showSight({ at: [lon, lat] }) {
 function pickSight(sight) {
   if (found.has(sight.id)) return openStamp(sight);
   if ($('stamps').open) showSight(sight);
-  const far = me.position && `, ${formatDistance(distance(me.position, { lon: sight.at[0], lat: sight.at[1] }))} από σένα`;
-  toast(`Κάτι κρύβεται εδώ: ${KINDS[sight.kind].toLowerCase()}${far || ''}. Πέρασε δίπλα του για να το βρεις.`);
+  const far = me.position ? `, ${formatDistance(metersTo(sight, me.position.lon, me.position.lat))} από σένα` : '';
+  toast(`Κάτι κρύβεται εδώ: ${KINDS[sight.kind].toLowerCase()}${far}. Πέρασε δίπλα του για να το βρεις.`);
+}
+
+/** Μαζεμένες σφραγίδες: ο χάρτης πλησιάζει ώσπου να χωρίσουν. */
+function openGroup(sights) {
+  const lon = sights.map((s) => s.at[0]);
+  const lat = sights.map((s) => s.at[1]);
+  setFollowing(false);
+  fitTo([[Math.min(...lon), Math.min(...lat)], [Math.max(...lon), Math.max(...lat)]], 17.5);
 }
 
 /** Μία φορά, σε όποιον είχε το app πριν από τις σφραγίδες. */
@@ -302,8 +295,9 @@ const tracker = new Tracker({
   onFix: showMe,
   onPoints: savePoints,
   onStatus: (status) => {
-    walk.riding = status === 'vehicle';
+    walk.status = status;
     if ($('status').textContent !== STATUS[status]) $('status').textContent = STATUS[status];
+    renderGuide();
   },
   onGap: (from, to) =>
     toast(`Από ${formatClock(from)} έως ${formatClock(to)} δεν γράφτηκε διαδρομή, γιατί έκλεισε η οθόνη ή άνοιξες άλλο app. Τώρα συνεχίζει.`),
@@ -318,9 +312,10 @@ const tracker = new Tracker({
 
 const pedometer = new Pedometer((count) => {
   walk.track.steps ??= 0; // υπάρχει αισθητήρας, άρα τα βήματα μετριούνται
-  if (count && !walk.riding) {
+  if (count && walk.status !== 'vehicle') {
     walk.track.steps += count;
-    if (!inPocket) me.walk(1500);
+    if (inPocket) me.stir();
+    else me.walk(1500);
   }
   renderWalk();
 });
@@ -338,8 +333,9 @@ function startWalk() {
   walk = current;
   navigator.storage?.persist?.().catch(() => {});
   $('toast').hidden = true;
-  $('idle').hidden = true;
-  $('recording').hidden = false;
+  showPanel();
+  setThin(false);
+  thinTimer = setTimeout(setThin, THIN_AFTER, true);
   setFollowing(true);
   const sensor = Pedometer.allow();
   tracker.start(sensor);
@@ -376,6 +372,7 @@ async function savePoints(points) {
   discover(pieces);
   // Χωρίς αισθητήρα το ανθρωπάκι περπατά όσο έρχονται νέα σημεία.
   if (track.steps === undefined && !inPocket) me.walk(6000);
+  else me.stir();
   renderWalk();
   try {
     await store.saveTrackWithSegments(track, [...touched]);
@@ -404,22 +401,51 @@ function stopWalk({ quiet = false } = {}) {
   const { track } = walk;
   walk = null;
   setFollowing(false);
-  $('idle').hidden = false;
-  $('recording').hidden = true;
   if (tracks.has(track.id)) {
     delete track.open;
+    track.endedAt = Date.now();
     store.saveTrack(track);
-    toast(`Η βόλτα αποθηκεύτηκε: ${formatDistance(track.meters)}, ${formatSteps([track])}`);
-  } else if (!quiet) {
-    toast('Δεν γράφτηκε διαδρομή. Περπάτησε λίγο σε ανοιχτό χώρο πριν πατήσεις τέλος.');
+    viewWalk(track, { fresh: true });
+  } else {
+    showPanel();
+    if (!quiet) toast('Δεν γράφτηκε διαδρομή. Περπάτησε λίγο σε ανοιχτό χώρο πριν πατήσεις τέλος.');
   }
   renderTotals();
+}
+
+/** Κάτω φαίνεται πάντα ένα από τα τρία: σύνοψη μίας βόλτας, καταγραφή, ή η αρχική κατάσταση. */
+function showPanel() {
+  $('summary').hidden = !viewing;
+  $('recording').hidden = Boolean(viewing) || !walk;
+  $('idle').hidden = Boolean(viewing || walk);
+}
+
+let thinTimer;
+/** Το πάνελ της βόλτας, σαν λεπτή γραμμή ή ανοιχτό με βήματα και κουμπιά. */
+function setThin(thin) {
+  clearTimeout(thinTimer);
+  $('recording').classList.toggle('thin', thin);
+  $('walk-bar').setAttribute('aria-expanded', !thin);
+}
+
+/** Κάτω από τα νούμερα: ό,τι θέλει προσοχή, αλλιώς προς τα πού είναι το κοντινότερο κρυμμένο αξιοθέατο. */
+function renderGuide() {
+  const near = walk.status === 'ok' ? nearest(SIGHTS.filter((s) => !found.has(s.id)), me.position, walk.aim) : null;
+  walk.aim = near?.sight.id;
+  $('status').hidden = Boolean(near);
+  $('guide').hidden = !near;
+  if (!near) return;
+  const beside = near.meters < 10;
+  $('guide-text').textContent = beside ? 'Κάτι κρύβεται δίπλα σου' : `Κάτι κρύβεται ${formatDistance(near.meters)} ${compass(near.angle)}`;
+  $('guide-arrow').style.visibility = beside ? 'hidden' : '';
+  $('guide-arrow').style.transform = `rotate(${Math.round(near.angle)}deg)`;
 }
 
 function renderWalk() {
   if (!walk) return;
   $('walk-distance').textContent = $('pocket-distance').textContent = formatDistance(walk.track.meters);
-  $('walk-steps').textContent = $('pocket-steps').textContent = formatSteps([walk.track]);
+  $('walk-steps').textContent = formatSteps([walk.track], '~');
+  $('pocket-steps').textContent = formatSteps([walk.track]);
   if (!inPocket) $('walk-time').textContent = formatDuration(Date.now() - walk.startedAt);
 }
 
@@ -431,6 +457,7 @@ function enterPocket() {
   inPocket = true;
   me.stand();
   dismissFound();
+  setThin(true); // βγαίνοντας θα θες τον χάρτη
   $('pocket-stamps').textContent = '';
   updateSky();
   $('map').style.visibility = 'hidden'; // χωρίς σχεδίαση χάρτη, λιγότερη μπαταρία
@@ -490,70 +517,166 @@ function renderTotals() {
   const recent = all.filter((t) => t.startedAt && new Date(t.startedAt).toDateString() === today);
   for (const [id, list] of [['today', recent], ['total', all]]) {
     $(id).textContent = formatDistance(list.reduce((sum, t) => sum + t.meters, 0));
-    $(`${id}-steps`).textContent = formatSteps(list);
+    $(`${id}-steps`).textContent = formatSteps(list, '~');
   }
 }
 
-const TRASH = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9.500 7V4.500h5V7M6.500 7l1 12.500h9l1-12.500M10.500 11v5M13.500 11v5"/></svg>';
+const nameOf = (track) => track.name || (track.startedAt ? formatDay(track.startedAt) : 'Χωρίς ημερομηνία');
 
 function renderWalks() {
-  const list = $('walk-list');
-  list.replaceChildren();
   const sorted = [...tracks.values()].sort((a, b) => (b.startedAt ?? 0) - (a.startedAt ?? 0));
-  for (const track of sorted) {
-    const day = track.startedAt ? formatDay(track.startedAt) : 'Χωρίς ημερομηνία';
-    const time = track.startedAt ? formatClock(track.startedAt) : 'Από αρχείο GPX';
-    const item = document.createElement('li');
+  $('walk-list').replaceChildren(...sorted.map((track) => {
+    const recording = track.id === walk?.track.id;
+    let when = 'Από αρχείο GPX';
+    if (recording) when = 'Γράφεται τώρα';
+    else if (track.startedAt) when = track.name ? formatShortDay(track.startedAt) : formatClock(track.startedAt);
 
     const open = document.createElement('button');
     open.type = 'button';
     open.className = 'open';
-    const title = document.createElement('strong');
-    title.textContent = track.name || day;
-    const detail = document.createElement('span');
-    detail.textContent = `${track.name && track.startedAt ? `${day}, ${time}` : time}, ${formatSteps([track])}`;
-    open.append(title, detail);
+    open.innerHTML = `${sketchSvg(linesOf(track.id))}<span class="text"><strong></strong><span class="detail"></span></span><span class="km"></span>`;
+    open.querySelector('strong').textContent = nameOf(track);
+    open.querySelector('.detail').textContent = `${when}, ${formatSteps([track], '~')}`;
+    open.querySelector('.km').textContent = formatDistance(track.meters);
     open.onclick = () => {
       $('walks').close();
-      showTracks([track.id]);
+      if (!recording) return viewWalk(track);
+      closeView();
+      setFollowing(false);
+      fitTo(boundsOf(linesOf(track.id)));
     };
-
-    const km = document.createElement('span');
-    km.className = 'km';
-    km.textContent = formatDistance(track.meters);
-
-    item.append(open, km);
-    if (track.id !== walk?.track.id) {
-      const remove = document.createElement('button');
-      remove.type = 'button';
-      remove.className = 'round delete';
-      remove.setAttribute('aria-label', `Διαγραφή: ${track.name || day}`);
-      remove.innerHTML = TRASH;
-      remove.onclick = () => deleteWalk(track);
-      item.append(remove);
-    }
-    list.append(item);
-  }
+    const item = document.createElement('li');
+    item.append(open);
+    return item;
+  }));
   $('no-walks').hidden = tracks.size > 0;
-  $('backup').hidden = tracks.size === 0;
+  $('backup').hidden = $('backup-info').hidden = tracks.size === 0;
   const last = Number(localStorage.getItem('backupAt'));
+  $('backup-state').textContent = last ? `Τελευταίο: ${formatShortDay(last)}` : 'Χωρίς αντίγραφο';
   $('backup-info').textContent = last
     ? `Τελευταίο αντίγραφο: ${formatDay(last)}.`
     : 'Αν σβήσεις το app ή τα δεδομένα του browser, οι βόλτες χάνονται. Το αντίγραφο τις επαναφέρει από το «Πρόσθεσε αρχείο GPX».';
-  $('backup-info').hidden = tracks.size === 0;
 }
 
-function showTracks(ids) {
-  const boxes = [...fog.segments].filter(([id]) => ids.some((t) => id.startsWith(`${t}:`))).map(([, s]) => s.box);
-  if (!boxes.length) return;
-  const lon = (x) => (x - 0.5) * 360;
-  const lat = (y) => (Math.atan(Math.exp((0.5 - y) * 2 * Math.PI)) * 360) / Math.PI - 90;
-  const bounds = [
-    [lon(Math.min(...boxes.map((b) => b[0]))), lat(Math.max(...boxes.map((b) => b[3])))],
-    [lon(Math.max(...boxes.map((b) => b[2]))), lat(Math.min(...boxes.map((b) => b[1])))],
-  ];
+function openWalks() {
+  $('toast').hidden = true;
+  $('files').open = tracks.size === 0;
+  renderWalks();
+  $('walks').showModal();
+}
+
+/** Οι γραμμές μίας βόλτας στον χάρτη, με τη σειρά που γράφτηκαν. */
+const linesOf = (trackId) =>
+  [...fog.segments]
+    .filter(([id]) => id.startsWith(`${trackId}:`))
+    .sort(([a], [b]) => (a < b ? -1 : 1))
+    .map(([, line]) => line);
+
+/** Δείχνει ολόκληρη μια περιοχή, στο μέρος του χάρτη που δεν σκεπάζει το πάνελ. */
+function fitTo(bounds, maxZoom = WALK_ZOOM) {
+  const panel = document.querySelector('#panel section:not([hidden])').offsetHeight;
+  const top = innerHeight - panel < 360 ? 70 : 100; // το ανθρωπάκι στέκεται πάνω από το τέλος της διαδρομής
+  map.fitBounds(bounds, { padding: { top, bottom: panel + 30, left: 40, right: 80 }, maxZoom, duration: 900 });
+}
+
+/* ---------- Σύνοψη μίας βόλτας ---------- */
+
+/** Η διαδρομή στον χάρτη, και από κάτω τα νούμερα, οι σφραγίδες και ό,τι μπορείς να κάνεις με αυτή. */
+function viewWalk(track, { fresh = false } = {}) {
+  viewing = track;
+  dismissFound();
+  $('toast').hidden = true;
+  $('summary-saved').hidden = !fresh;
+  renderSummary();
+  showPanel();
   setFollowing(false);
-  map.fitBounds(bounds, { padding: { top: 90, bottom: 260, left: 50, right: 80 }, maxZoom: WALK_ZOOM, duration: 900 });
+  const lines = linesOf(track.id);
+  route.show(lines);
+  fitTo(boundsOf(lines));
+}
+
+function closeView() {
+  if (!viewing) return;
+  viewing = null;
+  route.show([]);
+  showPanel();
+  if (!walk) return;
+  setFollowing(true);
+  if (me.position) showMe(me.position);
+}
+
+/** Οι σφραγίδες που πήρες πρώτη φορά σε αυτή τη βόλτα. */
+const stampsOf = (track) => SIGHTS.filter((s) => found.get(s.id)?.trackId === track.id);
+
+function detailsOf(track) {
+  const time = track.startedAt && track.endedAt > track.startedAt ? `, ${formatSpan(track.endedAt - track.startedAt)}` : '';
+  return `${formatSteps([track])}${time}`;
+}
+
+function renderSummary() {
+  const track = viewing;
+  $('summary-title').textContent = nameOf(track);
+  const day = track.name && track.startedAt ? `${formatDay(track.startedAt)}, ` : '';
+  $('summary-when').textContent = track.startedAt ? `${day}${formatClock(track.startedAt)} έως ${formatClock(track.endedAt)}` : 'Από αρχείο GPX χωρίς ώρες';
+  $('summary-distance').textContent = formatDistance(track.meters);
+  $('summary-details').textContent = detailsOf(track);
+  const stamps = stampsOf(track);
+  $('summary-stamps').hidden = !stamps.length;
+  $('summary-count').textContent = formatStamps(stamps.length);
+  $('summary-strip').replaceChildren(...stamps.map((sight) => {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.setAttribute('aria-label', sight.name);
+    button.innerHTML = stampSvg(sight, found.get(sight.id).t);
+    button.onclick = () => openStamp(sight);
+    return button;
+  }));
+}
+
+function askName() {
+  $('name').value = viewing.name;
+  $('name').placeholder = nameOf({ ...viewing, name: '' });
+  $('naming').showModal();
+}
+
+function saveName() {
+  viewing.name = $('name').value.trim();
+  store.saveTrack(viewing);
+  renderSummary();
+}
+
+/** Ετοιμάζει την εικόνα και τη δείχνει. Φεύγει από το κινητό μόνο αν πατηθεί το κουμπί. */
+async function openPicture() {
+  const track = viewing;
+  const image = $('picture-image');
+  const button = $('picture-send');
+  image.hidden = button.disabled = true;
+  $('picture-note').textContent = 'Ετοιμάζω την εικόνα…';
+  $('picture').showModal();
+  try {
+    const blob = await walkPicture({
+      style: map.getStyle(),
+      lines: linesOf(track.id),
+      dark: fog.dark,
+      title: nameOf(track),
+      distance: formatDistance(track.meters),
+      details: detailsOf(track),
+      icons: await Promise.all(stampsOf(track).map(iconImage)),
+    });
+    if (!$('picture').open || viewing !== track) return;
+    const day = new Date(track.startedAt ?? Date.now()).toISOString().slice(0, 10);
+    const file = new File([blob], `fog-walk-${day}.jpg`, { type: blob.type });
+    URL.revokeObjectURL(image.src);
+    image.src = URL.createObjectURL(file);
+    image.hidden = button.disabled = false;
+    $('picture-note').textContent = 'Δείχνει από πού ξεκίνησες και πού σταμάτησες.';
+    button.onclick = async () => {
+      if (await send(file)) $('picture').close();
+    };
+  } catch (error) {
+    console.error(error);
+    $('picture-note').textContent = 'Η εικόνα δεν φτιάχτηκε. Κλείσε και δοκίμασε ξανά.';
+  }
 }
 
 async function deleteWalk(track) {
@@ -562,6 +685,7 @@ async function deleteWalk(track) {
   await store.deleteTrack(track.id);
   tracks.delete(track.id);
   fog.remove(`${track.id}:`);
+  closeView();
   refresh();
   await refreshStamps();
   toast('Η βόλτα διαγράφηκε.', {
@@ -622,7 +746,9 @@ async function importFiles(files) {
     const meters = added.reduce((sum, t) => sum + t.meters, 0);
     parts.push(`${added.length === 1 ? 'Προστέθηκε 1 βόλτα' : `Προστέθηκαν ${added.length} βόλτες`}, ${formatDistance(meters)}`);
     $('walks').close();
-    showTracks(added.map((t) => t.id));
+    closeView();
+    setFollowing(false);
+    fitTo(boundsOf(added.flatMap((t) => linesOf(t.id))));
   }
   if (duplicates) parts.push(duplicates === 1 ? 'Μία βόλτα υπάρχει ήδη.' : `${duplicates} βόλτες υπάρχουν ήδη.`);
   if (vehicles) parts.push('Μια διαδρομή δεν προστέθηκε, γιατί έγινε με όχημα και όχι με τα πόδια.');
@@ -662,18 +788,23 @@ async function backup() {
   const gpx = buildGpx([...tracks.values()].map((t) => ({ key: t.key, name: t.name, steps: t.steps, lines: lines.get(t.id) })));
   const day = new Date(Date.now()).toISOString().slice(0, 10);
   const file = new File([gpx], `fog-walk-${day}.gpx`, { type: 'application/gpx+xml' });
+  if (!(await send(file))) return;
+  localStorage.setItem('backupAt', Date.now());
+  renderWalks();
+}
+
+/** Ανοίγει το μενού κοινοποίησης του κινητού, ή κατεβάζει το αρχείο. @returns false αν το μενού έκλεισε */
+async function send(file) {
   if (navigator.canShare?.({ files: [file] })) {
     try {
       await navigator.share({ files: [file] });
+      return true;
     } catch (error) {
-      if (error.name === 'AbortError') return; // ο χρήστης έκλεισε το μενού
-      download(file);
+      if (error.name === 'AbortError') return false;
     }
-  } else {
-    download(file);
   }
-  localStorage.setItem('backupAt', Date.now());
-  renderWalks();
+  download(file);
+  return true;
 }
 
 function download(file) {
@@ -741,12 +872,18 @@ async function main() {
   $('stop').onclick = () => stopWalk();
   $('locate').onclick = locate;
   $('enter-pocket').onclick = enterPocket;
+  $('recording').addEventListener('pointerdown', () => clearTimeout(thinTimer));
+  $('recording').addEventListener('click', (event) => {
+    if (!event.target.closest('.pair')) setThin(!$('recording').classList.contains('thin'));
+  });
+  $('summary-close').onclick = closeView;
+  $('share').onclick = openPicture;
+  $('delete').onclick = () => deleteWalk(viewing);
+  $('rename').onclick = askName;
+  $('naming-form').onsubmit = saveName;
+  $('naming-cancel').onclick = () => $('naming').close();
   $('open-stamps').onclick = openStamps;
-  $('open-walks').onclick = () => {
-    $('toast').hidden = true;
-    renderWalks();
-    $('walks').showModal();
-  };
+  $('open-walks').onclick = openWalks;
   $('backup').onclick = backup;
   $('gpx-file').onchange = async (event) => {
     const files = [...event.target.files];
