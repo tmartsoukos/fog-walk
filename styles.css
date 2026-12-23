@@ -257,7 +257,7 @@ svg .fill { fill: currentColor; stroke: none; }
 .zoom button { display: grid; place-items: center; width: 48px; height: 52px; padding: 0; border: 0; background: none; color: var(--ink); cursor: pointer; }
 .zoom button:active svg { transform: scale(0.85); }
 .zoom svg { width: 24px; height: 24px; }
-#found:not([hidden]) ~ .side .zoom { visibility: hidden; }
+#found:not([hidden]) ~ .side .zoom { bottom: 144px; } /* πάνω από την κάρτα */
 #panel:has(#drawing:not([hidden])) .side .round { visibility: hidden; }
 
 /* Νέα σφραγίδα: δίπλα στα στρογγυλά κουμπιά, εκεί που φτάνει ο αντίχειρας */
@@ -282,7 +282,7 @@ svg .fill { fill: currentColor; stroke: none; }
 }
 [data-night] :is(.side .round, .zoom, #found) { box-shadow: 0 0 0 1.5px #5b6e77; }
 #found strong { display: block; font-weight: 700; }
-#found-names { font-size: 16px; }
+#found-names { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 3; font-size: 16px; }
 #found-stamp { flex: none; width: 76px; }
 #idle, #recording, #summary, #drawing {
   padding: 16px var(--gutter) var(--safe-bottom);

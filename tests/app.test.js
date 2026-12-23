@@ -337,6 +337,69 @@ test('ένα στίγμα GPS μέσα στο ξεζουμάρισμα δεν τ
   assert.ok(Math.abs((await zoomOf(page)) - zoom) < 0.01, `από ${zoom} πήγε ${await zoomOf(page)}`);
 });
 
+const middle = (page, selector) => page.locator(selector).evaluate((e) => {
+  const { x, y, width, height } = e.getBoundingClientRect();
+  return [x + width / 2, y + height / 2];
+});
+
+test('το zoom με δύο δάχτυλα δουλεύει και όταν το ένα πατά σε κάρτα ή κουμπί πάνω από τον χάρτη', async () => {
+  const page = await open();
+  await start(page);
+  await go(page, { seconds: 10 });
+  await page.locator('#found').waitFor();
+  await settle(page);
+  for (const selector of ['#found', '#locate']) {
+    const before = await zoomOf(page);
+    await touch(page, pinch(await middle(page, selector), [200, 160]));
+    await settle(page);
+    const zoom = await zoomOf(page);
+    assert.ok(Math.abs(before - 2 - zoom) < 0.15, `${selector}: από ${before} πήγε ${zoom}`);
+    assert.ok((await fog(page)).meVisible, `${selector}: έφυγα από την οθόνη`);
+  }
+  assert.equal(await page.locator('dialog[open]').count(), 0, 'το zoom μέτρησε για πάτημα');
+  await go(page, { from: 14, seconds: 600 });
+  await settle(page);
+  assert.ok((await fog(page)).meVisible, 'ο χάρτης σταμάτησε να με ακολουθεί');
+  assert.deepEqual(page.errors, []);
+});
+
+test('όποιο δάχτυλο κι αν σηκωθεί πρώτο, ο χάρτης συνεχίζει να με ακολουθεί', async () => {
+  const page = await open();
+  await start(page);
+  await go(page, { seconds: 10 });
+  await page.locator('#found').waitFor();
+  await settle(page);
+  await touch(page, [[[200, 160]], [await middle(page, '#found')]]); // σηκώνονται με αυτή τη σειρά
+  await go(page, { from: 14, seconds: 600 });
+  await settle(page);
+  assert.ok((await fog(page)).meVisible, 'ο χάρτης σταμάτησε να με ακολουθεί');
+});
+
+test('τα κουμπιά του zoom μένουν διαθέσιμα όσο φαίνεται μια νέα σφραγίδα', async () => {
+  const page = await open();
+  await start(page);
+  await go(page, { seconds: 10 });
+  await page.locator('#found').waitFor();
+  await settle(page);
+  await page.getByRole('button', { name: 'Πιο μακριά' }).click({ timeout: 2000 });
+  await settle(page);
+  assert.ok(Math.abs((await zoomOf(page)) - 15) < 0.01);
+  assert.ok(await page.locator('#found').isVisible());
+});
+
+for (const width of [320, 360, 393]) {
+  test(`σε οθόνη ${width}px η κάρτα της σφραγίδας δεν σκεπάζει τα κουμπιά του zoom, όσο μεγάλο όνομα κι αν έχει`, async () => {
+    const page = await open({ device: 'iPhone SE' });
+    await page.setViewportSize({ width, height: 640 });
+    await start(page);
+    await go(page, { seconds: 10 });
+    await page.locator('#found').waitFor();
+    await page.evaluate(() => (document.getElementById('found-names').textContent = 'Μουσείο Σύγχρονης Τέχνης και Μουσείο Αρχιτεκτονικής'));
+    const [zoom, card] = await Promise.all(['.zoom', '#found'].map((s) => page.locator(s).evaluate((e) => e.getBoundingClientRect().toJSON())));
+    assert.ok(zoom.bottom <= card.top, `κουμπιά ως ${zoom.bottom}, κάρτα από ${card.top}`);
+  });
+}
+
 test('το «Πού είμαι» με φέρνει στη μέση χωρίς να χαλάει το zoom μου', async () => {
   const page = await open();
   await start(page);

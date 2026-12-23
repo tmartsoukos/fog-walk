@@ -8,6 +8,7 @@ import { buildGpx, parseGpx } from './gpx.js';
 import { countDays, sameJourney } from './journey.js';
 import { MapPalette } from './palette.js';
 import { drawPicture } from './picture.js';
+import { pinchAcross } from './pinch.js';
 import { RouteLayer, boundsOf, sketchSvg } from './route.js';
 import { KINDS, collect, metersTo, nearest, toward } from './sights.js';
 import { SIGHTS } from './sights-data.js';
@@ -110,9 +111,11 @@ function createMap() {
     localStorage.setItem('view', JSON.stringify({ lon: lng, lat, zoom: map.getZoom() }));
     if (originalEvent && following && me.position && !inView(me.position)) setFollowing(false);
   });
+  const area = map.getCanvasContainer();
   for (const type of ['touchstart', 'touchend', 'touchcancel']) {
-    map.getCanvasContainer().addEventListener(type, (event) => (touching = event.touches.length > 0), { passive: true });
+    area.addEventListener(type, ({ touches }) => (touching = [...touches].some((t) => area.contains(t.target))), { passive: true });
   }
+  pinchAcross(map, () => (following ? me.position : null));
   fog = new FogLayer(map);
   route = new RouteLayer(map);
   palette = new MapPalette(map);
