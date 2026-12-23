@@ -145,6 +145,37 @@ async function deleteWalk(page) {
   await openWalk(page);
   await page.getByRole('button', { name: 'Διαγραφή βόλτας' }).click();
 }
+/** Κράτα την ίδια βόλτα, σταματημένη ή όχι. */
+async function pause(page) {
+  await expand(page);
+  await page.getByRole('button', { name: 'Παύση' }).click();
+}
+const resume = (page) => page.getByRole('button', { name: 'Συνέχισε' }).click();
+const zoomOf = (page) => page.evaluate(() => JSON.parse(localStorage.getItem('view')).zoom);
+/** Πού αρχίζει το πάνελ, σε px από πάνω. */
+const panelTop = (page) => page.locator('#panel section:not([hidden])').evaluate((e) => e.getBoundingClientRect().top);
+
+/** Πραγματικά αγγίγματα, όπως στο κινητό. Κάθε δάχτυλο είναι μια σειρά από σημεία [x, y]. */
+async function touch(page, fingers, { during } = {}) {
+  const cdp = await context.newCDPSession(page);
+  const at = (i) => fingers.map((path, id) => ({ x: path[Math.min(i, path.length - 1)][0], y: path[Math.min(i, path.length - 1)][1], id }));
+  const send = (type, touchPoints) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints });
+  await send('touchStart', at(0));
+  for (let i = 1; i < Math.max(...fingers.map((f) => f.length)); i++) {
+    await send('touchMove', at(i));
+    await during?.(i);
+    await page.waitForTimeout(16);
+  }
+  await send('touchEnd', []);
+  await cdp.detach();
+}
+/** Ευθεία κίνηση ενός δαχτύλου. */
+const slide = ([x0, y0], [x1, y1], steps = 20) => Array.from({ length: steps + 1 }, (_, i) => [x0 + ((x1 - x0) * i) / steps, y0 + ((y1 - y0) * i) / steps]);
+/** Δύο δάχτυλα που πλησιάζουν ώσπου να μείνει το ένα τέταρτο της απόστασης. */
+function pinch([ax, ay], [bx, by], keep = 0.25) {
+  const [mx, my] = [(ax + bx) / 2, (ay + by) / 2];
+  return [[ax, ay], [bx, by]].map(([x, y]) => slide([x, y], [mx + (x - mx) * keep, my + (y - my) * keep]));
+}
 const settle = (page) => page.waitForTimeout(1300); // τελειώνει η κίνηση της ομίχλης και του χάρτη
 
 /** Πόσο πυκνή είναι η ομίχλη (0 = καθαρός χάρτης) κάτω από τη θέση μου και στη γωνία. */
@@ -245,6 +276,88 @@ test('αν ξεζουμάρω μέσα στη βόλτα, ο χάρτης μέν
   assert.ok(Math.abs((await zoom()) - before) < 0.01, `από ${before} πήγε ${await zoom()}`);
 });
 
+test('με δύο δάχτυλα ο χάρτης ξεζουμάρει και όταν το ένα πατά χαμηλά, δίπλα στα κουμπιά', async () => {
+  const page = await open();
+  await settle(page);
+  const low = (await panelTop(page)) - 50; // εκεί που πέφτει ο αντίχειρας
+  await touch(page, pinch([120, low], [300, 200]));
+  await settle(page);
+  assert.ok((await zoomOf(page)) < 13, `έμεινε στο ${await zoomOf(page)}`);
+  await touch(page, [slide([120, low], [320, low - 100])]); // και με ένα δάχτυλο ο χάρτης κινείται από εκεί
+  await settle(page);
+  assert.ok((await page.evaluate(() => JSON.parse(localStorage.getItem('view')).lon)) < 18.06);
+});
+
+test('δύο δάχτυλα πάνω στο πάνελ δεν μεγεθύνουν τη σελίδα', async () => {
+  const page = await open();
+  const y = (await panelTop(page)) + 30;
+  await touch(page, pinch([170, y], [220, y + 20], 4));
+  await page.waitForTimeout(500);
+  assert.equal(await page.evaluate(() => visualViewport.scale), 1);
+});
+
+test('τα κουμπιά του zoom δουλεύουν με τον αντίχειρα, και στη βόλτα δεν χάνω τη θέση μου', async () => {
+  const page = await open();
+  await settle(page);
+  const [closer, away] = ['Πιο κοντά', 'Πιο μακριά'].map((name) => page.getByRole('button', { name }));
+  for (let i = 0; i < 3; i++) await away.click(); // γρήγορα, χωρίς να περιμένω την κίνηση
+  await settle(page);
+  assert.ok(Math.abs((await zoomOf(page)) - 11) < 0.01, `zoom ${await zoomOf(page)}`);
+  await closer.click();
+  await settle(page);
+  assert.ok(Math.abs((await zoomOf(page)) - 12) < 0.01, `zoom ${await zoomOf(page)}`);
+
+  await start(page);
+  await go(page, { seconds: 10 });
+  await settle(page);
+  assert.ok(Math.abs((await zoomOf(page)) - 16) < 0.01);
+  await away.click();
+  await away.click();
+  await settle(page);
+  assert.ok(Math.abs((await zoomOf(page)) - 14) < 0.01);
+  await go(page, { from: 14, seconds: 600 });
+  await settle(page);
+  assert.ok((await fog(page)).meVisible, 'ο χάρτης σταμάτησε να με ακολουθεί');
+  assert.ok(Math.abs((await zoomOf(page)) - 14) < 0.01);
+  assert.deepEqual(page.errors, []);
+});
+
+test('ένα στίγμα GPS μέσα στο ξεζουμάρισμα δεν το σκαλώνει, και ο χάρτης συνεχίζει να με ακολουθεί', async () => {
+  const page = await open();
+  await start(page);
+  await go(page, { seconds: 10 });
+  await settle(page);
+  await touch(page, pinch([120, 440], [300, 160]), { during: (i) => (i === 18 ? go(page, { from: 100, seconds: 1 }) : null) });
+  await settle(page);
+  const zoom = await zoomOf(page);
+  assert.ok(zoom < 14.15, `σταμάτησε στο ${zoom}`); // το ένα τέταρτο της απόστασης είναι δύο βαθμοί zoom
+  await go(page, { from: 100, seconds: 600 });
+  await settle(page);
+  assert.ok((await fog(page)).meVisible, 'ο χάρτης σταμάτησε να με ακολουθεί');
+  assert.ok(Math.abs((await zoomOf(page)) - zoom) < 0.01, `από ${zoom} πήγε ${await zoomOf(page)}`);
+});
+
+test('το «Πού είμαι» με φέρνει στη μέση χωρίς να χαλάει το zoom μου', async () => {
+  const page = await open();
+  await start(page);
+  await go(page, { seconds: 10 });
+  await settle(page);
+  await page.getByRole('button', { name: 'Πιο μακριά' }).click();
+  await page.getByRole('button', { name: 'Πιο μακριά' }).click();
+  await settle(page);
+  await touch(page, [slide([200, 200], [380, 600])]);
+  await settle(page);
+  const locate = page.getByRole('button', { name: 'Πού είμαι' });
+  assert.equal(await locate.getAttribute('aria-pressed'), 'false');
+  await locate.click();
+  await settle(page);
+  assert.ok((await fog(page)).meVisible);
+  assert.ok(Math.abs((await zoomOf(page)) - 14) < 0.01, `zoom ${await zoomOf(page)}`);
+  await locate.click(); // δεύτερη φορά: κοντά
+  await settle(page);
+  assert.ok(Math.abs((await zoomOf(page)) - 16) < 0.01, `zoom ${await zoomOf(page)}`);
+});
+
 test('με όχημα ο χάρτης μένει κλειστός και το app το εξηγεί', async () => {
   const page = await open();
   await start(page);
@@ -292,8 +405,265 @@ test('αν κλείσει το app μέσα στη βόλτα, ό,τι γράφ�
   // 200 στίγματα μαζί θέλουν χρόνο για να γραφτούν. Κανονικά έρχεται ένα το δευτερόλεπτο.
   await page.evaluate(async () => (await (await import('/fog-walk/js/store.js')).Store.open()).load());
   await page.reload();
+  await expectText(page, '#status', /Συνεχίζεις την ίδια βόλτα;.*έκλεισε το app/);
+  await expectText(page, '#walk-distance', /2[67]0 μ\./);
+  assert.equal(await page.evaluate(() => window.gps.watching()), 0, 'γράφει χωρίς να ρωτήσει');
+
+  await resume(page);
+  await page.waitForFunction(() => window.gps.watching() === 1);
+  await go(page, { from: 700, seconds: 100 });
+  await finish(page);
+  await expectText(page, '#summary-distance', /^(39|40|41)0 μ\.$/); // τα 420 μ. ανάμεσα δεν μετράνε
+  await closeWalk(page);
+  await openWalks(page);
+  assert.equal(await page.locator('#walk-list .open').count(), 1);
+  assert.deepEqual(page.errors, []);
+});
+
+test('μετά από κλείσιμο του app μπορώ και να τελειώσω τη βόλτα', async () => {
+  const page = await open();
+  await start(page);
+  await go(page, { seconds: 200 });
+  await page.evaluate(async () => (await (await import('/fog-walk/js/store.js')).Store.open()).load());
+  await page.reload();
+  await expectText(page, '#status', /Συνεχίζεις την ίδια βόλτα;/);
+  await finish(page);
+  await expectText(page, '#summary-details', /3 λεπτά$/); // ως το τελευταίο στίγμα, όχι ως τώρα
+  await closeWalk(page);
+  await page.reload();
+  await page.getByRole('button', { name: 'Ξεκίνα βόλτα' }).waitFor();
+});
+
+test('μια βόλτα που κόπηκε χθες κλείνει μόνη της', async () => {
+  const page = await open();
+  await start(page);
+  await go(page, { seconds: 200 });
+  await page.evaluate(async () => (await (await import('/fog-walk/js/store.js')).Store.open()).load());
+  await context.addInitScript(() => window.gps.advance(20 * 3600));
+  await page.reload();
   await expectText(page, '#toast', /όταν έκλεισε το app/);
-  await expectText(page, '#today', /2[67]0 μ\./);
+  await page.getByRole('button', { name: 'Ξεκίνα βόλτα' }).waitFor();
+  await expectText(page, '#total', /2[67]0 μ\./);
+});
+
+test('παύση: δεν γράφει, δεν μετρά χρόνο, και μετά συνεχίζει η ίδια βόλτα', async () => {
+  const page = await open();
+  await start(page);
+  await go(page, { seconds: 120 });
+  await pause(page);
+  await expectText(page, '#status', /Σε παύση από τις/);
+  assert.equal(await page.evaluate(() => window.gps.watching()), 0);
+  assert.equal(await page.evaluate(() => navigator.wakeLock.held), 0, 'η οθόνη μένει ανοιχτή χωρίς λόγο');
+  assert.equal(await page.getByRole('button', { name: 'Στην τσέπη' }).isVisible(), false);
+  const time = await page.locator('#walk-time').textContent();
+  await page.evaluate(() => window.gps.advance(3600));
+  await feel(page, 30);
+  await page.waitForTimeout(1200);
+  assert.equal(await page.locator('#walk-time').textContent(), time);
+  await expectText(page, '#walk-steps', /^~/); // τα βήματα της παύσης δεν μέτρησαν
+  if (SHOTS) await page.screenshot({ path: `${SHOTS}/paused.png` });
+
+  await resume(page);
+  await page.waitForFunction(() => window.gps.watching() === 1 && navigator.wakeLock.held === 1);
+  await go(page, { from: 1000, seconds: 120 });
+  await finish(page);
+  await expectText(page, '#summary-distance', /^3[1-4]0 μ\.$/);
+  await expectText(page, '#summary-details', / 4 λεπτά$/);
+  await closeWalk(page);
+  await openWalks(page);
+  assert.equal(await page.locator('#walk-list .open').count(), 1);
+  assert.deepEqual(page.errors, []);
+});
+
+test('η παύση αντέχει και το κλείσιμο του app', async () => {
+  const page = await open();
+  await start(page);
+  await go(page, { seconds: 120 });
+  await pause(page);
+  await page.evaluate(async () => (await (await import('/fog-walk/js/store.js')).Store.open()).load());
+  await page.reload();
+  await expectText(page, '#status', /Συνεχίζεις την ίδια βόλτα;.*παύση/);
+  await expectText(page, '#walk-distance', /1[56]0 μ\./);
+  await resume(page);
+  await page.waitForFunction(() => window.gps.watching() === 1);
+  await expectText(page, '#status', /Ψάχνω σήμα/);
+});
+
+/* ---------- Συμπλήρωση κενού ---------- */
+
+/** Μια βόλτα με 600 μ. κενό στη μέση, επειδή κλείδωσε το κινητό. Μένει ανοιχτή η σύνοψή της. */
+async function walkWithGap(page) {
+  await start(page);
+  await go(page, { seconds: 100 });
+  await page.evaluate(() => {
+    window.gps.advance(500);
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  await go(page, { from: 740, seconds: 100 });
+  await finish(page);
+  await settle(page);
+}
+/** Πού φαίνεται στην οθόνη ένα σημείο τόσα μέτρα βόρεια από την αρχή, x μέτρα ανατολικά. */
+const onScreen = (page, meters, east = 0) =>
+  page.evaluate(async ([lat, lon]) => {
+    const { mercator } = await import('/fog-walk/js/geo.js');
+    const view = JSON.parse(localStorage.getItem('view'));
+    const world = 512 * 2 ** view.zoom;
+    const [x, y] = mercator(lon, lat);
+    const [cx, cy] = mercator(view.lon, view.lat);
+    return [(x - cx) * world + innerWidth / 2, (y - cy) * world + innerHeight / 2];
+  }, [START.lat + meters / M_PER_DEG_LAT, START.lon + east / (M_PER_DEG_LAT * Math.cos((START.lat * Math.PI) / 180))]);
+
+test('ένα κενό συμπληρώνεται με το δάχτυλο και μετρά στη βόλτα', async () => {
+  const page = await open();
+  await walkWithGap(page);
+  await expectText(page, '#summary-distance', /^2[67]0 μ\.$/);
+  await expectText(page, '#summary-gap', /Κενό 6[01]0 μ\./);
+  const before = await stampCount(page);
+  await page.getByRole('button', { name: 'Σχεδίασέ το' }).click();
+  await settle(page);
+  const save = page.getByRole('button', { name: 'Αποθήκευσε' });
+  assert.equal(await save.isDisabled(), true);
+
+  // Μια γραμμή που κάνει γωνία, και μετά μία που σβήνω.
+  const corner = await onScreen(page, 440, 100);
+  await touch(page, [[...slide(await onScreen(page, 160), corner), ...slide(corner, await onScreen(page, 720))]]);
+  assert.equal(await save.isDisabled(), false);
+  await expectText(page, '#drawing-length', /6[2-5]0 μ\./);
+  await touch(page, [slide(await onScreen(page, 720), await onScreen(page, 500, 150))]);
+  await expectText(page, '#drawing-length', /([89]\d0 μ\.|1,\d χλμ\.)/);
+  await page.getByRole('button', { name: 'Σβήσε την τελευταία' }).click();
+  await expectText(page, '#drawing-length', /6[2-5]0 μ\./);
+  if (SHOTS) {
+    await page.waitForTimeout(2500);
+    await page.screenshot({ path: `${SHOTS}/drawing.png` });
+  }
+  await save.click();
+
+  await expectText(page, '#summary-distance', /^9[0-4]0 μ\.$/);
+  await expectText(page, '#summary-details', /^περίπου/);
+  await expectText(page, '#summary-drawn', /Σχεδιασμένα 6[2-5]0 μ\./);
+  assert.equal(await page.locator('#summary-gap').isVisible(), false);
+  assert.ok((await stampCount(page)) >= before);
+  if (SHOTS) {
+    await page.waitForTimeout(2500);
+    await page.screenshot({ path: `${SHOTS}/drawn.png` });
+  }
+
+  await page.getByRole('button', { name: 'Αναίρεση' }).click();
+  await expectText(page, '#summary-distance', /^2[67]0 μ\.$/);
+  await expectText(page, '#summary-gap', /Κενό/);
+  assert.deepEqual(page.errors, []);
+});
+
+test('το σχεδιασμένο κομμάτι μένει διακεκομμένο, και στο αντίγραφο, και σβήνει όποτε θέλω', async () => {
+  const page = await open();
+  await walkWithGap(page);
+  await page.getByRole('button', { name: 'Σχεδίασέ το' }).click();
+  await settle(page);
+  await touch(page, [slide(await onScreen(page, 160), await onScreen(page, 720))]);
+  await page.getByRole('button', { name: 'Αποθήκευσε' }).click();
+  await expectText(page, '#summary-distance', /^8[5-9]0 μ\.$/);
+  await closeWalk(page);
+  await openWalks(page);
+  assert.equal(await page.locator('#walk-list .sketch .drawn').count(), 1);
+  const text = await saveBackup(page);
+  await page.keyboard.press('Escape');
+  await deleteWalk(page);
+  await openWalks(page);
+  await importFile(page, 'backup.gpx', text);
+  await expectText(page, '#toast', /Προστέθηκε/);
+
+  await openWalks(page);
+  await openWalk(page);
+  await expectText(page, '#summary-distance', /^8[5-9]0 μ\.$/);
+  await expectText(page, '#summary-drawn', /Σχεδιασμένα 6[01]0 μ\./);
+  await page.getByRole('button', { name: 'Αφαίρεσέ τα' }).click();
+  await expectText(page, '#summary-distance', /^2[67]0 μ\.$/);
+  await expectText(page, '#summary-gap', /Κενό 6[01]0 μ\./);
+  assert.deepEqual(page.errors, []);
+});
+
+test('διπλό πάτημα σε «Αποθήκευσε», «Αναίρεση» ή «Αφαίρεσέ τα» δεν χαλάει τα μέτρα', async () => {
+  const page = await open();
+  await walkWithGap(page);
+  const twice = (selector) => page.locator(selector).evaluate((e) => {
+    const again = e.onclick; // το δεύτερο πάτημα προλαβαίνει την αλλαγή της οθόνης
+    e.click();
+    again.call(e);
+  });
+  const draw = async () => {
+    await page.getByRole('button', { name: 'Σχεδίασέ το' }).click();
+    await settle(page);
+    await touch(page, [slide(await onScreen(page, 160), await onScreen(page, 720))]);
+    await twice('#drawing-save');
+    await expectText(page, '#summary-drawn', /Σχεδιασμένα 6[01]0 μ\./);
+    await expectText(page, '#summary-distance', /^8[5-9]0 μ\.$/);
+  };
+  await draw();
+  await twice('#toast button');
+  await expectText(page, '#summary-gap', /Κενό/);
+  await expectText(page, '#summary-distance', /^2[67]0 μ\.$/);
+  await draw();
+  await twice('#summary-drawn button');
+  await expectText(page, '#summary-distance', /^2[67]0 μ\.$/);
+  await closeWalk(page);
+  await page.reload();
+  await expectText(page, '#total', /^2[67]0 μ\.$/);
+  assert.deepEqual(page.errors, []);
+});
+
+test('αν το κινητό έμεινε κλειδωμένο ως το τέλος, σχεδιάζω το τέλος', async () => {
+  const page = await open();
+  await start(page);
+  await go(page, { seconds: 100 });
+  await page.evaluate(() => {
+    window.gps.advance(500);
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  await finish(page);
+  await settle(page);
+  await expectText(page, '#summary-gap', /Λείπει το τέλος;/);
+  await page.getByRole('button', { name: 'Σχεδίασέ το' }).click();
+  await settle(page);
+  await touch(page, [slide(await onScreen(page, 140), await onScreen(page, 300))]);
+  await page.getByRole('button', { name: 'Αποθήκευσε' }).click();
+  await expectText(page, '#summary-distance', /^(29|30)0 μ\.$/);
+  assert.equal(await page.locator('#summary-gap').isVisible(), false);
+});
+
+test('όσο σχεδιάζω, δύο δάχτυλα κινούν τον χάρτη χωρίς να γράφουν, και το «Άκυρο» δεν αφήνει τίποτα', async () => {
+  const page = await open();
+  await walkWithGap(page);
+  await page.getByRole('button', { name: 'Σχεδίασέ το' }).click();
+  await settle(page);
+  const zoom = await zoomOf(page);
+  await touch(page, pinch([120, 420], [300, 160], 0.5));
+  await settle(page);
+  assert.ok((await zoomOf(page)) < zoom - 0.5, `${zoom} και μετά ${await zoomOf(page)}`);
+  assert.equal(await page.getByRole('button', { name: 'Αποθήκευσε' }).isDisabled(), true);
+  const { lat } = await page.evaluate(() => JSON.parse(localStorage.getItem('view')));
+  await touch(page, [slide([200, 200], [200, 400])]);
+  await settle(page);
+  assert.equal((await page.evaluate(() => JSON.parse(localStorage.getItem('view')))).lat, lat, 'το ένα δάχτυλο κούνησε τον χάρτη');
+  await page.getByRole('button', { name: 'Άκυρο' }).click();
+  await expectText(page, '#summary-distance', /^2[67]0 μ\.$/);
+  await touch(page, [slide([200, 200], [200, 400])]);
+  await settle(page);
+  assert.notEqual((await page.evaluate(() => JSON.parse(localStorage.getItem('view')))).lat, lat, 'ο χάρτης έμεινε κλειδωμένος');
+  assert.deepEqual(page.errors, []);
+});
+
+test('με όχημα ανάμεσα δεν ζητά να συμπληρώσω κενό', async () => {
+  const page = await open();
+  await start(page);
+  await go(page, { seconds: 100 });
+  await go(page, { from: 140, speed: 11, seconds: 120 });
+  await go(page, { from: 1460, seconds: 120 });
+  await finish(page);
+  await settle(page);
+  await expectText(page, '#summary-distance', /μ\./);
+  assert.equal(await page.locator('#summary-gap').isVisible(), false);
 });
 
 test('κενό όσο το κινητό ήταν κλειδωμένο: ενημέρωση και συνέχεια', async () => {
@@ -670,6 +1040,43 @@ test('ένα κρυμμένο αξιοθέατο λέει είδος και απ
   // Το παλάτι φαίνεται στην οθόνη, αλλά το περπάτημα δεν έχει φτάσει ως εκεί.
   await page.locator('.sight[data-id="slottet"]').click();
   await expectText(page, '#toast', /παλάτι, \d+0 μ\. από σένα/i);
+});
+
+test('διαλέγω στόχο στον χάρτη και ο οδηγός δείχνει προς εκείνον', async () => {
+  const page = await open();
+  await start(page);
+  await go(page, { seconds: 10 });
+  await settle(page);
+  const light = page.locator('.sight[data-id="slottet"]');
+  await light.click();
+  await expectText(page, '#toast', /Στόχος: παλάτι/);
+  await expectText(page, '#guide-text', /^Στόχος: \d+0 μ\. /);
+  assert.ok(await light.evaluate((e) => e.classList.contains('goal')));
+  if (SHOTS) await page.screenshot({ path: `${SHOTS}/goal.png` });
+
+  await page.getByRole('button', { name: 'Άκυρο' }).click();
+  await expectText(page, '#guide-text', /^Κάτι κρύβεται/);
+  await light.click();
+  await expectText(page, '#guide-text', /^Στόχος/);
+  await light.click(); // ξανά το ίδιο φως: τέλος ο στόχος
+  await expectText(page, '#guide-text', /^Κάτι κρύβεται/);
+  assert.equal(await page.locator('.sight.goal').count(), 0);
+});
+
+test('ο στόχος μένει μετά από κλείσιμο και φεύγει όταν τον βρω', async () => {
+  const page = await open();
+  await openStamps(page);
+  await page.locator('#album button.unseen').first().click(); // και από το άλμπουμ
+  await expectText(page, '#toast', /Στόχος: .*στη βόλτα σου/);
+  await page.evaluate(() => localStorage.setItem('goal', 'slottet'));
+  await page.reload();
+  await start(page);
+  await go(page, { seconds: 10 });
+  await expectText(page, '#guide-text', /^Στόχος/);
+  await go(page, { from: 14, seconds: 200 });
+  await expectText(page, '#found', /σφραγίδ/i);
+  assert.equal(await page.evaluate(() => localStorage.getItem('goal')), null);
+  assert.equal(await page.locator('.sight.goal').count(), 0);
 });
 
 test('όσο είναι στην τσέπη οι σφραγίδες μαζεύονται με δόνηση και φαίνονται μετά', async () => {
@@ -1158,3 +1565,73 @@ test('τη νύχτα η αναφορά του χάρτη σκουραίνει �
     await context.close();
   }
 });
+
+/* ---------- Το ταξίδι μου ---------- */
+
+test('το ταξίδι μου: μία εικόνα με όλες τις βόλτες', async () => {
+  const page = await open();
+  await openWalks(page);
+  const button = page.getByRole('button', { name: 'Το ταξίδι μου' });
+  await importFile(page, 'a.gpx', gpx());
+  await expectText(page, '#toast', /Προστέθηκε/);
+  await openWalks(page);
+  assert.equal(await button.isVisible(), false, 'με μία βόλτα αρκεί η δική της εικόνα');
+  const second = gpx({ fromMeters: 1300 }).replaceAll('2026-12-20', '2026-12-22');
+  await importFile(page, 'b.gpx', second);
+  await expectText(page, '#toast', /Προστέθηκε/);
+  const athens = gpx({ seconds: 300 }).replaceAll('2026-12-20', '2026-08-02').replace(/lat="59\.(\d+)" lon="18\.0707"/g, 'lat="37.$1" lon="23.7270"');
+  await openWalks(page);
+  await importFile(page, 'c.gpx', athens);
+  await expectText(page, '#toast', /Προστέθηκε/);
+
+  await openWalks(page);
+  await button.click();
+  const image = page.locator('#picture-image');
+  await image.waitFor({ timeout: 20_000 });
+  assert.deepEqual(await image.evaluate((e) => [e.naturalWidth, e.naturalHeight]), [1080, 1350]);
+  const said = await image.getAttribute('alt');
+  assert.match(said, /20 έως 22 Δεκεμβρίου/);
+  assert.match(said, /2,5 χλμ\./);
+  assert.match(said, /2 μέρες, περίπου [\d.]+ βήματα, \d+ σφραγίδες/);
+  await expectText(page, '#picture-note', /1 βόλτα από άλλη περιοχή/);
+  if (SHOTS) await writeFile(`${SHOTS}/journey.jpg`, Buffer.from(await image.evaluate(async (e) => [...new Uint8Array(await (await fetch(e.src)).arrayBuffer())])));
+  assert.deepEqual(page.errors, []);
+});
+
+for (const [width, height] of [[320, 568], [393, 659], [430, 932]]) {
+  test(`σε οθόνη ${width}x${height} παύση, κενό και σχεδίαση χωράνε χωρίς να σπάνε`, async () => {
+    const page = await open({ device: 'iPhone SE' });
+    await page.setViewportSize({ width, height });
+    const fits = async (selector) => {
+      for (const line of await lines(page, selector)) assert.match(line, /: 1$/);
+      for (const box of await page.locator(selector).evaluateAll((all) => all.filter((e) => e.checkVisibility()).map((e) => ({ name: e.textContent.trim() || e.ariaLabel, ...e.getBoundingClientRect().toJSON() })))) {
+        assert.ok(box.left >= 0 && box.right <= width && box.bottom <= height, `${box.name}: ${JSON.stringify(box)}`);
+      }
+    };
+    await start(page);
+    await go(page, { seconds: 100 });
+    await expand(page);
+    await fits('#recording .pair button');
+    await pause(page);
+    await fits('#recording .pair button');
+    await resume(page);
+    await page.waitForFunction(() => window.gps.watching() === 1);
+    await page.evaluate(() => window.gps.advance(500));
+    await go(page, { from: 740, seconds: 100 });
+    await finish(page);
+    await settle(page);
+    await fits('#summary-gap span, #summary-gap button');
+    if (SHOTS) await page.screenshot({ path: `${SHOTS}/gap-${width}.png` });
+    await page.getByRole('button', { name: 'Σχεδίασέ το' }).click();
+    await settle(page);
+    await fits('#drawing .pair button');
+    const [top, bottom] = [await onScreen(page, 740), await onScreen(page, 140)];
+    assert.ok(top[1] > 0 && bottom[1] < (await panelTop(page)), 'οι άκρες του κενού δεν φαίνονται');
+    await touch(page, [slide(bottom, top)]);
+    await fits('#drawing-row span, #drawing-row button, #drawing .pair button');
+    await page.getByRole('button', { name: 'Αποθήκευσε' }).click();
+    await fits('#summary-drawn span, #summary-drawn button');
+    const small = await page.locator('button').evaluateAll((all) => all.filter((e) => e.checkVisibility() && !e.closest('#map')).map((e) => [e.ariaLabel || e.textContent.trim(), Math.round(e.offsetWidth), Math.round(e.offsetHeight)]).filter(([, w, h]) => w < 44 || h < 44));
+    assert.deepEqual(small, []);
+  });
+}

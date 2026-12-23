@@ -30,6 +30,14 @@
       <span><strong id="found-title"></strong> <span id="found-names"></span></span>
     </button>
     <div class="side">
+      <div class="zoom">
+        <button type="button" id="zoom-in" aria-label="Πιο κοντά">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+        </button>
+        <button type="button" id="zoom-out" aria-label="Πιο μακριά">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"/></svg>
+        </button>
+      </div>
       <button type="button" id="locate" class="round" aria-label="Πού είμαι">
         <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="6.5"/><circle cx="12" cy="12" r="1.8" class="fill"/><path d="M12 1.8v3.7M12 18.500v3.7M1.800 12h3.700M18.500 12h3.700"/></svg>
       </button>
@@ -65,6 +73,7 @@
         <div>
           <p id="walk-steps">0 βήματα</p>
           <div class="pair">
+            <button type="button" id="pause" class="secondary">Παύση</button>
             <button type="button" id="enter-pocket" class="secondary">Στην τσέπη</button>
             <button type="button" id="stop" class="dark">Τέλος βόλτας</button>
           </div>
@@ -86,6 +95,8 @@
         </button>
       </header>
       <p id="summary-figures"><strong id="summary-distance"></strong> <span id="summary-details"></span></p>
+      <p id="summary-gap" class="offer" hidden><span></span> <button type="button">Σχεδίασέ το</button></p>
+      <p id="summary-drawn" class="offer" hidden><span></span> <button type="button">Αφαίρεσέ τα</button></p>
       <div id="summary-stamps">
         <p id="summary-count"></p>
         <div id="summary-strip"></div>
@@ -93,6 +104,16 @@
       <div class="pair">
         <button type="button" id="share" class="secondary">Μοιράσου τη</button>
         <button type="button" id="summary-close" class="dark">Εντάξει</button>
+      </div>
+    </section>
+
+    <section id="drawing" aria-labelledby="drawing-title" hidden>
+      <h2 id="drawing-title">Σχεδίασε ό,τι λείπει</h2>
+      <p id="drawing-note" class="quiet">Σύρε το δάχτυλο πάνω στους δρόμους που περπάτησες. Με δύο δάχτυλα κινείς τον χάρτη.</p>
+      <p id="drawing-row" class="offer" hidden><span id="drawing-length" role="status"></span> <button type="button" id="drawing-undo">Σβήσε την τελευταία</button></p>
+      <div class="pair">
+        <button type="button" id="drawing-cancel" class="secondary">Άκυρο</button>
+        <button type="button" id="drawing-save" class="dark">Αποθήκευσε</button>
       </div>
     </section>
   </main>
@@ -115,6 +136,7 @@
       <h2 id="walks-title">Οι βόλτες μου</h2>
       <form method="dialog"><button class="round" aria-label="Κλείσιμο"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></form>
     </header>
+    <button type="button" id="journey" class="secondary" hidden>Το ταξίδι μου σε εικόνα</button>
     <ul id="walk-list"></ul>
     <p id="no-walks">Καμία βόλτα ακόμα. Ξεκίνα μία, ή πρόσθεσε αρχείο GPX από άλλο app καταγραφής.</p>
     <details id="files">
@@ -139,8 +161,8 @@
     </form>
   </dialog>
 
-  <dialog id="picture" aria-label="Εικόνα της βόλτας">
-    <div id="picture-frame"><img id="picture-image" alt="Χάρτης με τη διαδρομή και τα νούμερα της βόλτας" hidden></div>
+  <dialog id="picture" aria-label="Εικόνα για μοίρασμα">
+    <div id="picture-frame"><img id="picture-image" alt="" hidden></div>
     <p id="picture-note" class="quiet" role="status"></p>
     <div class="pair">
       <form method="dialog"><button class="secondary">Κλείσιμο</button></form>

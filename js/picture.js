@@ -13,13 +13,14 @@ const EMPTY_STYLE = { version: 8, sources: {}, layers: [] };
 const CREDIT = 'OpenFreeMap © OpenMapTiles, δεδομένα OpenStreetMap'; // το ζητά η άδεια του χάρτη
 
 /**
- * Φτιάχνει την εικόνα μίας βόλτας μέσα στο κινητό. Ανοίγει μόνο η δική της διαδρομή, όχι οι άλλες.
+ * Φτιάχνει μέσα στο κινητό την εικόνα μίας βόλτας ή ενός ταξιδιού. Ανοίγουν μόνο οι γραμμές που δίνονται.
  * @param style το style του χάρτη όπως είναι βαμμένο τώρα, ή undefined
- * @param lines FogSegment[] της βόλτας
- * @param icons εικόνες για τις σφραγίδες της
+ * @param lines FogSegment[]
+ * @param many true αν οι γραμμές είναι από πολλές βόλτες
+ * @param icons εικόνες για τις σφραγίδες
  * @returns {Promise<Blob>}
  */
-export async function walkPicture({ style, lines, dark, title, distance, details, icons }) {
+export async function drawPicture({ style, lines, many = false, dark, title, distance, details, icons }) {
   const css = getComputedStyle(document.documentElement);
   const color = (name) => css.getPropertyValue(`--${name}`).trim();
   await Promise.all(['400 20px Commissioner', '700 44px Commissioner'].map((font) => document.fonts.load(font, 'Ξ0')));
@@ -51,7 +52,7 @@ export async function walkPicture({ style, lines, dark, title, distance, details
     const fog = Object.assign(document.createElement('canvas'), { width: WIDTH, height: MAP_HEIGHT });
     drawFog(fog.getContext('2d'), { ...view, dpr: 1 }, lines, dark);
     ctx.drawImage(fog, 0, 0, WIDTH * SCALE, MAP_HEIGHT * SCALE);
-    drawRoute(ctx, { ...view, dpr: SCALE }, lines);
+    drawRoute(ctx, { ...view, dpr: SCALE }, lines, { ends: !many });
   } finally {
     map.remove();
     stage.remove();

@@ -59,20 +59,26 @@ function closest({ lines }, lon, lat) {
 /** Απόσταση σε μέτρα από το περίγραμμα ενός αξιοθέατου. */
 export const metersTo = (sight, lon, lat) => closest(sight, lon, lat).meters;
 
+/** Απόσταση και κατεύθυνση ενός αξιοθέατου. @returns {{sight: object, meters: number, angle: number}} angle: μοίρες δεξιόστροφα από τον βορρά */
+export function toward(sight, { lon, lat }) {
+  const { meters, x, y } = closest(sight, lon, lat);
+  return { sight, meters, angle: (Math.atan2(x, y) / RAD + 360) % 360 };
+}
+
 /**
  * Το κοντινότερο αξιοθέατο σε απόσταση περπατήματος, ή null.
  * @param keep id που δείχνει ήδη ο οδηγός. Μένει, ώσπου κάποιο άλλο να είναι ξεκάθαρα πιο κοντά.
- * @returns {{sight: object, meters: number, angle: number} | null} angle: μοίρες δεξιόστροφα από τον βορρά
+ * @returns {{sight: object, meters: number, angle: number} | null} όπως το toward
  */
-export function nearest(sights, { lon, lat }, keep) {
+export function nearest(sights, position, keep) {
   let best = null;
   let shortest = WALKABLE;
   for (const sight of sights) {
-    const { meters, x, y } = closest(sight, lon, lat);
-    const score = sight.id === keep ? meters - LOYALTY : meters;
+    const way = toward(sight, position);
+    const score = sight.id === keep ? way.meters - LOYALTY : way.meters;
     if (score >= shortest) continue;
     shortest = score;
-    best = { sight, meters, angle: (Math.atan2(x, y) / RAD + 360) % 360 };
+    best = way;
   }
   return best;
 }

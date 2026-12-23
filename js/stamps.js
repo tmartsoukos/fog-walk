@@ -110,6 +110,7 @@ export class SightMarks {
   #marks = new Map();
   #found = new Map();
   #groups = new Map(); // id που φαίνεται -> όλα όσα εκπροσωπεί
+  #goal = null;
 
   /** @param handlers {onPick(sight), onGroup(sights)} */
   constructor(map, { onPick, onGroup }) {
@@ -153,6 +154,13 @@ export class SightMarks {
       }
     }
     this.#gather();
+  }
+
+  /** Ξεχωρίζει το φως που διάλεξες για στόχο. @param id ή null */
+  setGoal(id) {
+    this.#marks.get(this.#goal)?.classList.remove('goal');
+    this.#goal = id;
+    this.#marks.get(id)?.classList.add('goal');
   }
 
   #gather() {

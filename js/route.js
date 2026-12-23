@@ -3,6 +3,7 @@ import { mercator } from './geo.js';
 const TILE = 512;
 const INK = '#97291c'; // το κόκκινο των σουηδικών σπιτιών, ίδιο μέρα και νύχτα
 const EDGE = '#fff8ea';
+const SPOT = '#d8950f';
 
 /**
  * Οι γραμμές ως ένα path, σε px της θέας.
@@ -40,17 +41,30 @@ export function tracePath({ width, height, lon, lat, zoom }, segments, { skip = 
   return any ? path : null;
 }
 
-/** Ζωγραφίζει μία βόλτα: γραμμή με ανοιχτό περίγραμμα, κύκλος στην αρχή, τελεία στο τέλος. */
-export function drawRoute(ctx, view, segments) {
+/**
+ * Ζωγραφίζει μία βόλτα: γραμμή με ανοιχτό περίγραμμα, κύκλος στην αρχή, τελεία στο τέλος.
+ * Ό,τι σχεδιάστηκε με το χέρι βγαίνει διακεκομμένο.
+ * @param ends false για πολλές βόλτες μαζί: πιο λεπτές γραμμές, χωρίς αρχή και τέλος
+ */
+export function drawRoute(ctx, view, segments, { ends = true } = {}) {
   ctx.setTransform(view.dpr, 0, 0, view.dpr, 0, 0);
-  const path = tracePath(view, segments, { margin: 10 });
-  if (!path) return;
+  const walked = tracePath(view, segments.filter((s) => !s.drawn), { margin: 10 });
+  const drawn = tracePath(view, segments.filter((s) => s.drawn), { margin: 10 });
+  if (!walked && !drawn) return;
   ctx.lineCap = ctx.lineJoin = 'round';
-  for (const [color, width] of [[EDGE, 8], [INK, 4.5]]) {
+  const width = ends ? 4.5 : 3;
+  const stroke = (path, color, lineWidth, dash = []) => {
+    if (!path) return;
     ctx.strokeStyle = color;
-    ctx.lineWidth = width;
+    ctx.lineWidth = lineWidth;
+    ctx.setLineDash(dash);
     ctx.stroke(path);
-  }
+  };
+  for (const path of [walked, drawn]) stroke(path, EDGE, width + 3.5);
+  stroke(drawn, INK, width - 0.5, [width * 1.6, width * 2.2]);
+  stroke(walked, INK, width);
+  ctx.setLineDash([]);
+  if (!ends) return;
   const world = TILE * 2 ** view.zoom;
   const [cx, cy] = mercator(view.lon, view.lat);
   const dot = (x, y, fill) => {
@@ -88,24 +102,26 @@ export function sketchSvg(segments) {
   const scale = (SKETCH - 10) / Math.max(x1 - x0, y1 - y0, 1e-9);
   const px = (x) => SKETCH / 2 + (x - (x0 + x1) / 2) * scale;
   const py = (y) => SKETCH / 2 + (y - (y0 + y1) / 2) * scale;
-  let d = '';
-  for (const { xy } of segments) {
+  const d = { walked: '', drawn: '' };
+  for (const { xy, drawn } of segments) {
+    const kind = drawn ? 'drawn' : 'walked';
     let [lastX, lastY] = [px(xy[0]), py(xy[1])];
-    d += `M${lastX.toFixed(1)} ${lastY.toFixed(1)}`;
+    d[kind] += `M${lastX.toFixed(1)} ${lastY.toFixed(1)}`;
     for (let i = 2; i < xy.length; i += 2) {
       const [x, y] = [px(xy[i]), py(xy[i + 1])];
       if (Math.hypot(x - lastX, y - lastY) < 0.8 && i < xy.length - 2) continue;
-      d += `L${x.toFixed(1)} ${y.toFixed(1)}`;
+      d[kind] += `L${x.toFixed(1)} ${y.toFixed(1)}`;
       [lastX, lastY] = [x, y];
     }
   }
   const { xy } = segments.at(-1);
-  return `<svg class="sketch" viewBox="0 0 ${SKETCH} ${SKETCH}" aria-hidden="true"><path d="${d}"/><circle class="fill" cx="${px(xy.at(-2)).toFixed(1)}" cy="${py(xy.at(-1)).toFixed(1)}" r="3.4"/></svg>`;
+  return `<svg class="sketch" viewBox="0 0 ${SKETCH} ${SKETCH}" aria-hidden="true"><path d="${d.walked}"/>${d.drawn && `<path class="drawn" d="${d.drawn}"/>`}<circle class="fill" cx="${px(xy.at(-2)).toFixed(1)}" cy="${py(xy.at(-1)).toFixed(1)}" r="3.4"/></svg>`;
 }
 
 /** Η διαδρομή μίας βόλτας πάνω από τον χάρτη, όσο την κοιτάς. */
 export class RouteLayer {
   #segments = [];
+  #spots = [];
 
   constructor(map) {
     this.map = map;
@@ -117,9 +133,13 @@ export class RouteLayer {
     map.on('resize', () => this.draw());
   }
 
-  /** @param segments FogSegment[], άδειο για να σβήσει */
-  show(segments) {
+  /**
+   * @param segments FogSegment[], άδειο για να σβήσει
+   * @param spots σημεία {lon, lat} που ξεχωρίζουν με δαχτυλίδι: οι άκρες ενός κενού
+   */
+  show(segments, spots = []) {
     this.#segments = segments;
+    this.#spots = spots;
     this.draw();
   }
 
@@ -132,6 +152,17 @@ export class RouteLayer {
     const dpr = Math.min(2, devicePixelRatio);
     Object.assign(this.canvas, { width: Math.round(width * dpr), height: Math.round(height * dpr) }); // το ίδιο μέγεθος καθαρίζει τον καμβά
     const { lng: lon, lat } = this.map.getCenter();
-    drawRoute(this.canvas.getContext('2d'), { width, height, dpr, lon, lat, zoom: this.map.getZoom() }, this.#segments);
+    const ctx = this.canvas.getContext('2d');
+    drawRoute(ctx, { width, height, dpr, lon, lat, zoom: this.map.getZoom() }, this.#segments);
+    for (const spot of this.#spots) {
+      const { x, y } = this.map.project([spot.lon, spot.lat]);
+      ctx.beginPath();
+      ctx.arc(x, y, 13, 0, 2 * Math.PI);
+      for (const [color, line] of [[EDGE, 8], [SPOT, 4]]) {
+        ctx.strokeStyle = color;
+        ctx.lineWidth = line;
+        ctx.stroke();
+      }
+    }
   }
 }

@@ -7,7 +7,10 @@ const childText = (node, tag) => {
   return '';
 };
 
-/** @returns {{own: boolean, tracks: {name: string, key: string, steps?: number, segments: {lon, lat, t}[][]}[]}} */
+/**
+ * @returns {{own: boolean, tracks: {name: string, key: string, steps?: number, rest?: number, drawn?: number[], segments: {lon, lat, t}[][]}[]}}
+ *   rest: ms παύσης, drawn: ποια segments σχεδιάστηκαν με το χέρι
+ */
 export function parseGpx(text) {
   const doc = new DOMParser().parseFromString(text, 'application/xml');
   const gpx = doc.documentElement;
@@ -17,17 +20,25 @@ export function parseGpx(text) {
   const own = gpx.getAttribute('creator') === CREATOR;
   const tracks = [];
   for (const trk of gpx.getElementsByTagNameNS('*', 'trk')) {
-    const segments = [...trk.getElementsByTagNameNS('*', 'trkseg')]
-      .map((seg) => [...seg.getElementsByTagNameNS('*', 'trkpt')].map(readPoint).filter(Boolean))
-      .filter((seg) => seg.length);
-    if (!segments.length) continue;
+    const parts = [...trk.getElementsByTagNameNS('*', 'trkseg')]
+      .map((seg) => ({
+        points: [...seg.getElementsByTagNameNS('*', 'trkpt')].map(readPoint).filter(Boolean),
+        drawn: own && seg.getElementsByTagNameNS(NAMESPACE, 'drawn').length > 0,
+      }))
+      .filter(({ points }) => points.length);
+    if (!parts.length) continue;
+    const segments = parts.map(({ points }) => points);
     const track = {
       name: childText(trk, 'name'),
       key: (own && childText(trk, 'desc')) || fingerprint(segments),
       segments,
     };
-    const steps = own ? parseInt(trk.getElementsByTagNameNS(NAMESPACE, 'steps')[0]?.textContent, 10) : NaN;
-    if (steps >= 0) track.steps = steps;
+    for (const name of own ? ['steps', 'rest'] : []) {
+      const value = parseInt(trk.getElementsByTagNameNS(NAMESPACE, name)[0]?.textContent, 10);
+      if (value >= 0) track[name] = value;
+    }
+    const drawn = parts.flatMap((part, i) => (part.drawn ? [i] : []));
+    if (drawn.length) track.drawn = drawn;
     tracks.push(track);
   }
   if (!tracks.length) throw new Error('Το αρχείο δεν περιέχει διαδρομή.');
@@ -51,7 +62,7 @@ function fingerprint(segments) {
 
 const escape = (s) => String(s).replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`);
 
-/** @param {{key: string, name: string, steps?: number, lines: {lon, lat, t}[][]}[]} tracks */
+/** @param {{key: string, name: string, steps?: number, rest?: number, drawn?: number[], lines: {lon, lat, t}[][]}[]} tracks */
 export function buildGpx(tracks) {
   const out = [
     '<?xml version="1.0" encoding="UTF-8"?>',
@@ -59,13 +70,15 @@ export function buildGpx(tracks) {
   ];
   for (const track of tracks) {
     out.push(`<trk><name>${escape(track.name)}</name><desc>${escape(track.key)}</desc>`);
-    if (track.steps !== undefined) out.push(`<extensions><steps xmlns="${NAMESPACE}">${track.steps}</steps></extensions>`);
-    for (const line of track.lines) {
+    const extras = ['steps', 'rest'].filter((name) => track[name] !== undefined).map((name) => `<${name} xmlns="${NAMESPACE}">${track[name]}</${name}>`);
+    if (extras.length) out.push(`<extensions>${extras.join('')}</extensions>`);
+    for (const [i, line] of track.lines.entries()) {
       out.push('<trkseg>');
       for (const p of line) {
         const time = p.t == null ? '' : `<time>${new Date(p.t).toISOString()}</time>`;
         out.push(`<trkpt lat="${p.lat}" lon="${p.lon}">${time}</trkpt>`);
       }
+      if (track.drawn?.includes(i)) out.push(`<extensions><drawn xmlns="${NAMESPACE}"/></extensions>`);
       out.push('</trkseg>');
     }
     out.push('</trk>');

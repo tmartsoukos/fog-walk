@@ -95,6 +95,20 @@ test('GPX: βόλτα χωρίς μετρημένα βήματα δεν αποκ
   assert.equal(steps, false);
 });
 
+test('GPX: το αντίγραφο θυμάται τι σχεδιάστηκε με το χέρι και πόσο κράτησε η παύση', async () => {
+  const [track, plain] = await page.evaluate(async () => {
+    const { buildGpx, parseGpx } = await import('/fog-walk/js/gpx.js');
+    const line = (lat) => [{ lon: 18, lat, t: 1000 }, { lon: 18, lat: lat + 0.001, t: 2000 }];
+    const lines = [line(59), line(59.001), line(59.002)];
+    return parseGpx(buildGpx([{ key: 'k', name: '', rest: 600000, drawn: [1], lines }, { key: 'l', name: '', drawn: [], lines }])).tracks;
+  });
+  assert.deepEqual(track.drawn, [1]);
+  assert.equal(track.rest, 600000);
+  assert.equal(track.segments.length, 3);
+  assert.equal(plain.drawn, undefined);
+  assert.equal(plain.rest, undefined);
+});
+
 test('αποθήκευση: η βόλτα υπάρχει και μετά από κλείσιμο της σελίδας', async () => {
   await page.evaluate(async () => {
     const { Store } = await import('/fog-walk/js/store.js');

@@ -22,7 +22,9 @@ const PASSES = Array.from({ length: STEPS }, (_, i) => {
 
 /** Μία συνεχόμενη γραμμή, ήδη σε συντεταγμένες mercator για γρήγορη σχεδίαση. */
 export class FogSegment {
-  constructor(pts = []) {
+  /** @param {boolean} [drawn] σχεδιάστηκε με το χέρι, δεν το έγραψε το GPS */
+  constructor(pts = [], drawn = false) {
+    this.drawn = drawn;
     this.xy = [];
     this.box = [Infinity, Infinity, -Infinity, -Infinity];
     for (let i = 0; i < pts.length; i += 3) this.add(pts[i], pts[i + 1]);

@@ -13,7 +13,10 @@ const finished = (tx) =>
 /**
  * Όλα τα δεδομένα θέσης, μόνο σε αυτή τη συσκευή.
  * tracks:   {id, key, source, name, startedAt, endedAt, meters}
+ *   open: γράφεται ακόμα, pausedAt: πότε σταμάτησε προσωρινά, rest: ms παύσης ως τώρα,
+ *   lost: το κινητό κλείδωσε και δεν γράφτηκε τίποτα από τότε, drawn: μέτρα που σχεδιάστηκαν με το χέρι
  * segments: {id: `${trackId}:00000`, trackId, continues, pts: [lon, lat, t, ...]}
+ *   drawn: σχεδιάστηκε με το χέρι. Το id του είναι του προηγούμενου τμήματος με «+», για να μπαίνει ανάμεσα.
  */
 export class Store {
   static async open(name = 'fog-walk') {
@@ -46,6 +49,18 @@ export class Store {
       tx.objectStore('tracks').put(track);
       for (const s of segments) tx.objectStore('segments').put(s);
     });
+  }
+
+  removeSegments(track, ids) {
+    return this.#write(['tracks', 'segments'], (tx) => {
+      tx.objectStore('tracks').put(track);
+      for (const id of ids) tx.objectStore('segments').delete(id);
+    });
+  }
+
+  /** Τα τμήματα μίας βόλτας, με τη σειρά που περπατήθηκαν. */
+  segmentsOf(trackId) {
+    return promisify(this.db.transaction('segments').objectStore('segments').index('trackId').getAll(trackId));
   }
 
   deleteTrack(id) {

@@ -7,14 +7,16 @@ export const formatDistance = (m) =>
 
 /**
  * Βόλτες χωρίς αισθητήρα, όπως όσες έρχονται από αρχείο, μετρούν με εκτίμηση από την απόσταση.
+ * Το ίδιο και τα κομμάτια που σχεδιάστηκαν με το χέρι (drawn), γιατί εκεί ο αισθητήρας κοιμόταν.
  * @param about πώς λέγεται η εκτίμηση. Στα στενά σημεία «~», για να μένουν όλα σε μία γραμμή.
  */
 export function formatSteps(tracks, about = 'περίπου ') {
   let steps = 0;
   let estimated = false;
-  for (const { steps: measured, meters } of tracks) {
-    steps += measured ?? estimateSteps(meters);
-    if (measured === undefined && meters > 0) estimated = true;
+  for (const { steps: measured, meters, drawn = 0 } of tracks) {
+    const guessed = measured === undefined ? meters : drawn;
+    steps += (measured ?? 0) + estimateSteps(guessed);
+    if (guessed > 0) estimated = true;
   }
   const text = (n) => `${n.toLocaleString('el-GR')} βήματα`;
   return estimated ? `${about}${text(Math.round(steps / 10) * 10)}` : text(steps);
@@ -23,6 +25,14 @@ export function formatSteps(tracks, about = 'περίπου ') {
 export const formatClock = (t) => new Date(t).toLocaleTimeString('el-GR', { hour: '2-digit', minute: '2-digit', hour12: false });
 export const formatDay = (t) => new Date(t).toLocaleDateString('el-GR', { weekday: 'long', day: 'numeric', month: 'long' });
 export const formatShortDay = (t) => new Date(t).toLocaleDateString('el-GR', { day: 'numeric', month: 'short' });
+/** Από πότε ως πότε, χωρίς να επαναλαμβάνεται ο μήνας. */
+export function formatPeriod(from, to) {
+  const [a, b] = [new Date(from), new Date(to)];
+  const full = (d) => d.toLocaleDateString('el-GR', { day: 'numeric', month: 'long' });
+  if (a.toDateString() === b.toDateString()) return full(b);
+  const sameMonth = a.getMonth() === b.getMonth() && a.getFullYear() === b.getFullYear();
+  return `${sameMonth ? a.getDate() : full(a)} έως ${full(b)}`;
+}
 /** Διάρκεια με λέξεις, εκεί που το «10:02» θα διαβαζόταν σαν ώρα. */
 export function formatSpan(ms) {
   const total = Math.max(1, Math.round(ms / 60_000));
