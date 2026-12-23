@@ -1,6 +1,6 @@
 // Άλλαξε το VERSION σε κάθε δημοσίευση. Η νέα έκδοση ισχύει από το επόμενο άνοιγμα,
 // ποτέ στη μέση μιας βόλτας.
-const VERSION = '6';
+const VERSION = '7';
 const SHELL = `shell-${VERSION}`;
 const MAP = 'map';
 const MAX_MAP_FILES = 1500;
@@ -10,26 +10,35 @@ const FILES = [
   './',
   'styles.css',
   'manifest.webmanifest',
+  'js/animal.js',
   'js/app.js',
+  'js/creatures.js',
   'js/filter.js',
+  'js/flurry.js',
   'js/fog.js',
+  'js/footprints.js',
   'js/format.js',
   'js/gaps.js',
   'js/geo.js',
+  'js/globe.js',
   'js/gpx.js',
   'js/journey.js',
   'js/palette.js',
   'js/picture.js',
   'js/pinch.js',
   'js/route.js',
+  'js/settings.js',
+  'js/sheets.js',
   'js/sights-data.js',
   'js/sights.js',
   'js/sketch.js',
   'js/sky.js',
   'js/snow.js',
+  'js/sound.js',
   'js/stamps.js',
   'js/steps.js',
   'js/store.js',
+  'js/toast.js',
   'js/tracker.js',
   'js/walker.js',
   'vendor/maplibre-gl.mjs',

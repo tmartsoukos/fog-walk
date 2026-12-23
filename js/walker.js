@@ -30,6 +30,25 @@ const FIGURE = `
   </g>
 </svg>`;
 
+const LOOKS = ['display', 'fill', 'stroke', 'stroke-width', 'stroke-linecap', 'stroke-linejoin', 'transform', 'transform-origin'];
+
+/** Το ανθρωπάκι ως αυτόνομη εικόνα, ντυμένο για την ώρα και την εποχή, για να μπει σε καμβά. */
+export async function figureImage() {
+  const host = Object.assign(document.createElement('div'), { className: 'me offstage', innerHTML: FIGURE });
+  document.body.append(host);
+  const svg = host.querySelector('svg');
+  for (const element of [svg, ...svg.querySelectorAll('*')]) {
+    const css = getComputedStyle(element);
+    element.setAttribute('style', LOOKS.map((name) => `${name}:${css.getPropertyValue(name)}`).join(';'));
+  }
+  host.remove();
+  for (const [name, value] of [['xmlns', 'http://www.w3.org/2000/svg'], ['width', 384], ['height', 512]]) svg.setAttribute(name, value);
+  const image = new Image();
+  image.src = `data:image/svg+xml,${encodeURIComponent(svg.outerHTML)}`;
+  await image.decode();
+  return image;
+}
+
 /** Το ανθρωπάκι που δείχνει πού είσαι. Πατάει ακριβώς πάνω στη θέση σου. */
 export class Walker {
   /** Η τελευταία γνωστή θέση {lon, lat}, ή null. */

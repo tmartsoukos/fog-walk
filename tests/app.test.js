@@ -21,7 +21,7 @@ after(async () => {
 afterEach(() => context?.close());
 
 /** Ψεύτικο GPS, ρολόι και αισθητήρας κίνησης: κάθε στίγμα μεταφέρει και την ώρα της συσκευής. */
-function fakeDevice({ denied, noWakeLock, motionPermission, now }) {
+function fakeDevice({ denied, noWakeLock, motionPermission, now, located, luck }) {
   const asked = [];
   if (motionPermission) {
     DeviceMotionEvent.requestPermission = async () => {
@@ -35,10 +35,22 @@ function fakeDevice({ denied, noWakeLock, motionPermission, now }) {
   const realNow = Date.now.bind(Date);
   let offset = now ? Date.parse(now) - realNow() : 0;
   window.buzzes = 0;
+  if (luck !== undefined) Math.random = () => luck;
+  window.tones = 0;
+  const { createOscillator } = AudioContext.prototype;
+  AudioContext.prototype.createOscillator = function () {
+    window.tones++;
+    return createOscillator.call(this);
+  };
   navigator.vibrate = () => void window.buzzes++;
   Date.now = () => realNow() + offset;
   const deny = (fail) => setTimeout(() => fail({ code: 1, PERMISSION_DENIED: 1, message: 'denied' }));
-  let last;
+  let last = { timestamp: Date.now(), coords: { latitude: 59.32446, longitude: 18.0707, accuracy: 8 } }; // 60 μ. νότια της START, έξω από κάθε πλατεία
+  window.lookups = 0;
+  const { query } = Permissions.prototype;
+  Permissions.prototype.query = function (what) {
+    return what.name === 'geolocation' ? Promise.resolve({ state: located ? 'granted' : 'prompt' }) : query.call(this, what);
+  };
   Object.defineProperty(navigator, 'geolocation', {
     value: {
       watchPosition(ok, fail) {
@@ -48,7 +60,11 @@ function fakeDevice({ denied, noWakeLock, motionPermission, now }) {
         return nextId++;
       },
       clearWatch: (id) => watchers.delete(id),
-      getCurrentPosition: (ok, fail) => (denied ? deny(fail) : ok(last)),
+      getCurrentPosition: (ok, fail) => {
+        window.lookups++;
+        if (denied) deny(fail);
+        else setTimeout(() => ok(last));
+      },
     },
   });
   const wakeLock = {
@@ -136,10 +152,15 @@ async function stop(page) {
   await finish(page);
   if (await page.locator('#summary').isVisible()) await closeWalk(page);
 }
-const openWalks = (page) => page.getByRole('button', { name: 'Οι βόλτες μου' }).click();
+/** «Βόλτες», «Σφραγίδες» και «Ρυθμίσεις» είναι στο κάτω πάνελ. Μέσα στη βόλτα, στο ανοιχτό πάνελ. */
+async function openFrom(page, name) {
+  if (await page.locator('#recording').isVisible()) await expand(page);
+  await page.locator('#shelf').getByRole('button', { name }).click();
+}
+const openWalks = (page) => openFrom(page, /^Βόλτες/);
+const openStamps = (page) => openFrom(page, /^Σφραγίδες/);
+const openSettings = (page) => openFrom(page, 'Ρυθμίσεις');
 const openWalk = (page, name = '') => page.locator('#walk-list .open').filter({ hasText: name }).first().click();
-/** Αντίγραφο και GPX είναι μαζεμένα στο τέλος της λίστας. */
-const openFiles = (page) => page.locator('#files summary').click();
 async function deleteWalk(page) {
   await openWalks(page);
   await openWalk(page);
@@ -410,7 +431,7 @@ test('το «Πού είμαι» με φέρνει στη μέση χωρίς ν
   await settle(page);
   await touch(page, [slide([200, 200], [380, 600])]);
   await settle(page);
-  const locate = page.getByRole('button', { name: 'Πού είμαι' });
+  const locate = page.locator('#locate');
   assert.equal(await locate.getAttribute('aria-pressed'), 'false');
   await locate.click();
   await settle(page);
@@ -442,7 +463,9 @@ test('με αδύναμο σήμα ο χάρτης μένει κλειστός �
 test('χωρίς άδεια θέσης το app λέει τι να κάνεις και δεν γράφει', async () => {
   const page = await open({ denied: true });
   await pressStart(page);
-  await expectText(page, '#toast', /τοποθεσία/i);
+  await expectText(page, '#toast', /άδεια τοποθεσίας/);
+  await page.getByRole('button', { name: 'Πώς;' }).click();
+  await expectText(page, '#toast', /επίτρεψε την τοποθεσία/);
   await page.getByRole('button', { name: 'Ξεκίνα βόλτα' }).waitFor();
 });
 
@@ -504,7 +527,9 @@ test('μια βόλτα που κόπηκε χθες κλείνει μόνη τ�
   await page.evaluate(async () => (await (await import('/fog-walk/js/store.js')).Store.open()).load());
   await context.addInitScript(() => window.gps.advance(20 * 3600));
   await page.reload();
-  await expectText(page, '#toast', /όταν έκλεισε το app/);
+  await expectText(page, '#toast', /έκλεισε στις/);
+  await page.getByRole('button', { name: 'Γιατί;' }).click();
+  await expectText(page, '#toast', /Έκλεισε το app/);
   await page.getByRole('button', { name: 'Ξεκίνα βόλτα' }).waitFor();
   await expectText(page, '#total', /2[67]0 μ\./);
 });
@@ -737,7 +762,9 @@ test('κενό όσο το κινητό ήταν κλειδωμένο: ενημ�
     window.gps.advance(600);
     document.dispatchEvent(new Event('visibilitychange'));
   });
-  await expectText(page, '#toast', /δεν γράφτηκε/);
+  await expectText(page, '#toast', /^\s*Κενό \d\d:\d\d έως \d\d:\d\d/);
+  await page.getByRole('button', { name: 'Γιατί;' }).click();
+  await expectText(page, '#toast', /έκλεισε η οθόνη/);
   assert.equal(await page.evaluate(() => window.gps.watching()), 1);
   await go(page, { from: 700, seconds: 60 });
   await stop(page);
@@ -910,9 +937,10 @@ test('GPX: ανοίγει τον χάρτη, δεν μπαίνει δύο φορ
   assert.equal(await page.locator('#walk-list li').count(), 1);
 });
 
-/** Πατά «Αποθήκευσε αντίγραφο» και διαβάζει το αρχείο. */
+/** Πατά «Αποθήκευσε αντίγραφο» στις ρυθμίσεις και διαβάζει το αρχείο. */
 async function saveBackup(page) {
-  await openFiles(page);
+  if (await page.locator('dialog[open]').count()) await page.keyboard.press('Escape');
+  await openSettings(page);
   const [download] = await Promise.all([
     page.waitForEvent('download'),
     page.getByRole('button', { name: 'Αποθήκευσε αντίγραφο' }).click(),
@@ -971,6 +999,8 @@ for (const width of [320, 360, 375, 393, 430]) {
     const problems = () =>
       page.evaluate(() => {
         const fill = { 'walk-distance': '24,3 χλμ.', 'walk-steps': '~34.560 βήματα', 'walk-time': '11:23:45', today: '24,3 χλμ.', 'today-steps': '~34.560 βήματα', total: '1.234,5 χλμ.', 'total-steps': '~1.734.560 βήματα' };
+        document.getElementById('figures').hidden = false;
+        document.getElementById('invite').hidden = true;
         const seen = Object.entries(fill).map(([id, text]) => {
           const element = document.getElementById(id);
           element.textContent = text;
@@ -1032,7 +1062,6 @@ test('πρώτο άνοιγμα στο iPhone: πρώτα εγκατάσταση
 
 /* ---------- Αξιοθέατα ---------- */
 
-const openStamps = (page) => page.getByRole('button', { name: 'Οι σφραγίδες μου' }).click();
 const stampCount = async (page) => parseInt(await page.locator('#stamp-count').textContent(), 10);
 
 test('περνώντας δίπλα από αξιοθέατα παίρνω τη σφραγίδα τους, και μένει μετά από κλείσιμο', async () => {
@@ -1102,7 +1131,7 @@ test('ένα κρυμμένο αξιοθέατο λέει είδος και απ
   await settle(page);
   // Το παλάτι φαίνεται στην οθόνη, αλλά το περπάτημα δεν έχει φτάσει ως εκεί.
   await page.locator('.sight[data-id="slottet"]').click();
-  await expectText(page, '#toast', /παλάτι, \d+0 μ\. από σένα/i);
+  await expectText(page, '#toast', /παλάτι, \d+0 μ\./i);
 });
 
 test('διαλέγω στόχο στον χάρτη και ο οδηγός δείχνει προς εκείνον', async () => {
@@ -1130,7 +1159,7 @@ test('ο στόχος μένει μετά από κλείσιμο και φεύ�
   const page = await open();
   await openStamps(page);
   await page.locator('#album button.unseen').first().click(); // και από το άλμπουμ
-  await expectText(page, '#toast', /Στόχος: .*στη βόλτα σου/);
+  await expectText(page, '#toast', /Στόχος: /);
   await page.evaluate(() => localStorage.setItem('goal', 'slottet'));
   await page.reload();
   await start(page);
@@ -1375,7 +1404,6 @@ for (const [width, height] of [[320, 568], [360, 640], [393, 659]]) {
     await openWalks(page);
     const one = async (selector) => assert.deepEqual((await lines(page, selector)).filter((l) => !l.endsWith(': 1')), [], selector);
     await one('#walk-list .detail');
-    await one('#files summary span');
     await openWalk(page);
     await settle(page);
     await one('#summary .pair button');
@@ -1461,7 +1489,7 @@ test('χωρίς μενού κοινοποίησης η εικόνα κατεβ�
 
 /* ---------- Λίστα βολτών ---------- */
 
-test('κάθε βόλτα στη λίστα έχει σχέδιο της διαδρομής, και τα αρχεία είναι πιο πίσω', async () => {
+test('κάθε βόλτα στη λίστα έχει σχέδιο της διαδρομής', async () => {
   const page = await open();
   await openWalks(page);
   await importFile(page, 'a.gpx', gpx());
@@ -1472,9 +1500,6 @@ test('κάθε βόλτα στη λίστα έχει σχέδιο της δια�
   const sketches = await page.locator('#walk-list .sketch path').evaluateAll((paths) => paths.map((p) => p.getTotalLength()));
   assert.equal(sketches.length, 2);
   for (const length of sketches) assert.ok(length > 20, `σχέδιο ${length}`);
-  assert.equal(await page.getByRole('button', { name: 'Αποθήκευσε αντίγραφο' }).isVisible(), false);
-  await openFiles(page);
-  assert.ok(await page.getByRole('button', { name: 'Αποθήκευσε αντίγραφο' }).isVisible());
 });
 
 test('δίνω όνομα στη βόλτα, και μένει μετά από κλείσιμο και στο αντίγραφο', async () => {
@@ -1492,6 +1517,8 @@ test('δίνω όνομα στη βόλτα, και μένει μετά από �
   await openWalks(page);
   await expectText(page, '#walk-list', /Πρωινό στη Gamla Stan/);
   assert.match(await saveBackup(page), /<name>Πρωινό στη Gamla Stan<\/name>/);
+  await page.keyboard.press('Escape');
+  await openWalks(page);
 
   await openWalk(page, 'Πρωινό');
   await page.getByRole('button', { name: 'Άλλαξε όνομα' }).click();
@@ -1634,7 +1661,7 @@ test('τη νύχτα η αναφορά του χάρτη σκουραίνει �
 test('το ταξίδι μου: μία εικόνα με όλες τις βόλτες', async () => {
   const page = await open();
   await openWalks(page);
-  const button = page.getByRole('button', { name: 'Το ταξίδι μου' });
+  const button = page.getByRole('button', { name: 'Εικόνα' });
   await importFile(page, 'a.gpx', gpx());
   await expectText(page, '#toast', /Προστέθηκε/);
   await openWalks(page);
@@ -1675,6 +1702,7 @@ for (const [width, height] of [[320, 568], [393, 659], [430, 932]]) {
     await go(page, { seconds: 100 });
     await expand(page);
     await fits('#recording .pair button');
+    await fits('#shelf button span');
     await pause(page);
     await fits('#recording .pair button');
     await resume(page);
@@ -1698,3 +1726,585 @@ for (const [width, height] of [[320, 568], [393, 659], [430, 932]]) {
     assert.deepEqual(small, []);
   });
 }
+
+/* ---------- Κουμπιά με όνομα, περισσότερος χάρτης ---------- */
+
+test('πάνω στον χάρτη μένουν μόνο το zoom και το «Πού είμαι», τα υπόλοιπα λένε τι ανοίγουν', async () => {
+  const page = await open();
+  const floating = () => page.locator('.side button').evaluateAll((all) => all.filter((b) => b.checkVisibility()).map((b) => b.id));
+  assert.deepEqual(await floating(), ['zoom-in', 'zoom-out', 'locate']);
+  const labels = () => page.locator('#shelf button').evaluateAll((all) => all.map((b) => b.innerText.replace(/\s+/g, ' ').trim()));
+  assert.deepEqual(await labels(), ['Βόλτες', 'Σφραγίδες 0/76', 'Ρυθμίσεις']);
+  await importFile(page, 'a.gpx', gpx({ seconds: 200 }));
+  await expectText(page, '#toast', /Προστέθηκε/);
+  assert.deepEqual(await labels(), ['Βόλτες 1', `Σφραγίδες ${await stampCount(page)}/76`, 'Ρυθμίσεις']);
+
+  await start(page);
+  assert.deepEqual(await floating(), ['zoom-in', 'zoom-out', 'locate']);
+  await go(page, { seconds: 10 });
+  await openWalks(page); // και μέσα στη βόλτα, από το ανοιχτό πάνελ
+  await expectText(page, '#walk-list', /Γράφεται τώρα/);
+  await page.keyboard.press('Escape');
+  await touch(page, [slide([200, 200], [240, 300])]);
+  await page.waitForTimeout(500);
+  assert.equal(await page.locator('#shelf').isVisible(), false, 'στη λεπτή γραμμή δεν χωράνε');
+});
+
+for (const width of [320, 360, 393, 430]) {
+  test(`σε οθόνη ${width}px τα κουμπιά με όνομα χωράνε σε μία γραμμή`, async () => {
+    const page = await open({ device: 'iPhone SE' });
+    await page.setViewportSize({ width, height: 640 });
+    await page.evaluate(() => {
+      document.getElementById('walk-count').textContent = '128';
+      document.getElementById('stamp-tally').textContent = '76/76';
+    });
+    const check = async () => {
+      const boxes = await page.locator('#shelf button').evaluateAll((all) => all.map((b) => ({ name: b.innerText, inner: b.scrollWidth - b.clientWidth, ...b.getBoundingClientRect().toJSON() })));
+      for (const [i, box] of boxes.entries()) {
+        assert.ok(box.left >= 0 && box.right <= width && box.inner <= 0, JSON.stringify(box));
+        assert.ok(box.height >= 44 && box.width >= 44, JSON.stringify(box));
+        if (i) assert.ok(boxes[i - 1].right <= box.left, `${boxes[i - 1].name} πάνω στο ${box.name}`);
+      }
+      for (const line of await lines(page, '#shelf button span')) assert.match(line, /: 1$/);
+    };
+    await check();
+    await start(page);
+    await check();
+  });
+}
+
+test('αν σύρω τον χάρτη μακριά, το κουμπί γράφει «Γύρνα σε μένα» και με γυρίζει', async () => {
+  const page = await open();
+  await start(page);
+  await go(page, { seconds: 10 });
+  await settle(page);
+  const back = page.getByRole('button', { name: 'Γύρνα σε μένα' });
+  assert.equal(await back.count(), 0);
+  await touch(page, [slide([200, 160], [390, 560])]);
+  await back.waitFor({ timeout: 2000 });
+  assert.match(await page.locator('#locate').innerText(), /Γύρνα σε μένα/);
+  if (SHOTS) await page.screenshot({ path: `${SHOTS}/come-back.png` });
+  await back.click();
+  await settle(page);
+  assert.ok((await fog(page)).meVisible);
+  assert.equal(await back.count(), 0);
+  await page.getByRole('button', { name: 'Πού είμαι' }).waitFor();
+});
+
+/* ---------- Φύλλα ---------- */
+
+/** Το άλμπουμ ανοιχτό, σε οθόνη όπου δεν χωράει ολόκληρο. */
+async function openAlbum() {
+  const page = await open({ device: 'iPhone SE' });
+  await openStamps(page);
+  await page.waitForTimeout(500);
+  return page;
+}
+const sheetTop = (page, id) => page.locator(id).evaluate((e) => e.getBoundingClientRect().top);
+
+test('το × μένει μπροστά μου όσο κι αν κατέβω στις σφραγίδες', async () => {
+  const page = await openAlbum();
+  await page.locator('#stamps').evaluate((e) => (e.scrollTop = 1500));
+  const close = page.locator('#stamps').getByRole('button', { name: 'Κλείσιμο' });
+  const box = await close.boundingBox();
+  const top = await sheetTop(page, '#stamps');
+  assert.ok(box.y >= top && box.y < top + 40, `× στα ${box.y}, φύλλο από ${top}`);
+  if (SHOTS) await page.screenshot({ path: `${SHOTS}/album-scrolled.png` });
+  await close.click(); // δεν το σκεπάζει το περιεχόμενο που περνά από κάτω
+  assert.equal(await page.locator('dialog[open]').count(), 0);
+});
+
+test('ένα φύλλο κλείνει πατώντας τον χάρτη από πάνω του', async () => {
+  const page = await open();
+  for (const [button, id] of [[/^Βόλτες/, '#walks'], ['Ρυθμίσεις', '#settings']]) {
+    await openFrom(page, button);
+    await page.waitForTimeout(400);
+    await page.locator(`${id} h2`).first().click(); // μέσα στο φύλλο δεν κλείνει
+    assert.ok(await page.locator(id).isVisible());
+    await page.mouse.click(180, (await sheetTop(page, id)) / 2);
+    assert.equal(await page.locator('dialog[open]').count(), 0, id);
+  }
+});
+
+test('ένα φύλλο κλείνει σύροντας κάτω, όχι όμως όσο διαβάζω πιο χαμηλά', async () => {
+  const page = await openAlbum();
+  const shown = () => page.locator('#stamps').isVisible();
+  const top = await sheetTop(page, '#stamps');
+
+  await touch(page, [slide([160, top + 30], [160, top + 70])]); // λίγο: γυρίζει πίσω
+  await page.waitForTimeout(500);
+  assert.ok(await shown());
+  assert.ok(Math.abs((await sheetTop(page, '#stamps')) - top) < 1, 'έμεινε στη μέση');
+
+  await page.locator('#stamps').evaluate((e) => (e.scrollTop = 600));
+  await touch(page, [slide([160, 300], [160, 520])]); // στη μέση της λίστας: μόνο κύλιση
+  await page.waitForTimeout(500);
+  assert.ok(await shown(), 'έκλεισε ενώ διάβαζα');
+  assert.ok((await page.locator('#stamps').evaluate((e) => e.scrollTop)) < 600);
+
+  await touch(page, [slide([160, top + 30], [160, top + 330])]); // από την κεφαλίδα κλείνει πάντα
+  await page.waitForTimeout(600);
+  assert.equal(await shown(), false);
+  await openStamps(page);
+  await page.waitForTimeout(500);
+  assert.ok(Math.abs((await sheetTop(page, '#stamps')) - top) < 1, 'ξανάνοιξε μετακινημένο');
+  assert.deepEqual(page.errors, []);
+});
+
+/* ---------- Μηνύματα ---------- */
+
+const toastLines = (page) => page.locator('#toast p').evaluate((e) => {
+  const range = document.createRange();
+  range.selectNodeContents(e);
+  return new Set([...range.getClientRects()].map((r) => Math.round(r.top / 8))).size;
+});
+
+test('ένα μήνυμα που μένει πιάνει μία γραμμή, εξηγεί με το «Πώς;» και φεύγει', async () => {
+  const page = await open({ device: 'iPhone SE', noWakeLock: true });
+  await start(page);
+  await expectText(page, '#toast', /οθόνη/);
+  assert.equal(await toastLines(page), 1);
+  await page.waitForTimeout(8000);
+  assert.ok(await page.locator('#toast').isVisible(), 'έφυγε πριν το διαβάσω');
+  if (SHOTS) await page.screenshot({ path: `${SHOTS}/toast.png` });
+  await page.getByRole('button', { name: 'Πώς;' }).click();
+  await expectText(page, '#toast', /εξοικονόμηση ενέργειας/);
+  await page.locator('#toast').getByRole('button', { name: 'Εντάξει' }).click();
+  assert.equal(await page.locator('#toast').isVisible(), false);
+});
+
+test('όλα τα μηνύματα της βόλτας χωράνε σε μία γραμμή, και στη μικρή οθόνη', async () => {
+  for (const options of [{ denied: true }, { motionPermission: 'denied' }, {}]) {
+    const page = await open({ device: 'iPhone SE', ...options });
+    if (options.denied) await pressStart(page);
+    else await start(page);
+    if (!options.denied && !options.motionPermission) {
+      await page.evaluate(() => {
+        window.gps.advance(600);
+        document.dispatchEvent(new Event('visibilitychange'));
+      });
+    }
+    await page.locator('#toast').waitFor();
+    assert.equal(await toastLines(page), 1, await page.locator('#toast').innerText());
+    await context.close();
+  }
+});
+
+test('και ο στόχος χωρά σε μία γραμμή, ό,τι κι αν είναι και όσο μακριά', async () => {
+  const page = await open({ device: 'iPhone SE', located: true });
+  const kinds = await page.evaluate(async () => {
+    const { SIGHTS } = await import('/fog-walk/js/sights-data.js');
+    const { metersTo } = await import('/fog-walk/js/sights.js');
+    const far = new Map(); // από κάθε είδος το πιο μακρινό, που έχει και το πιο μακρύ κείμενο
+    for (const s of SIGHTS) {
+      const meters = metersTo(s, 18.0707, 59.32446);
+      if (!(far.get(s.kind)?.meters > meters)) far.set(s.kind, { id: s.id, meters });
+    }
+    return [...far.values()].map(({ id }) => id);
+  });
+  assert.ok(kinds.length > 8);
+  for (const id of kinds) {
+    await page.locator(`.sight[data-id="${id}"]`).dispatchEvent('click');
+    await expectText(page, '#toast', /Στόχος: .+, [\d,]+ (μ|χλμ)\./);
+    assert.equal(await toastLines(page), 1, await page.locator('#toast').innerText());
+  }
+});
+
+test('ένα μήνυμα φεύγει με σύρσιμο, προς τα πάνω ή στο πλάι', async () => {
+  for (const [dx, dy] of [[0, -60], [160, 0], [-160, 0]]) {
+    const page = await open({ noWakeLock: true });
+    await start(page);
+    await expectText(page, '#toast', /οθόνη/);
+    const [x, y] = await middle(page, '#toast');
+    await touch(page, [slide([x - 40, y], [x - 30, y + 2])]); // ένα άγγιγμα δεν το διώχνει
+    await page.waitForTimeout(400);
+    assert.ok(await page.locator('#toast').isVisible());
+    await touch(page, [slide([x - 40, y], [x - 40 + dx, y + dy], 8)]);
+    await page.waitForTimeout(500);
+    assert.equal(await page.locator('#toast').isVisible(), false, `${dx}, ${dy}`);
+    await context.close();
+  }
+});
+
+/* ---------- Αρχική που σε βγάζει έξω ---------- */
+
+test('την πρώτη φορά η αρχική λέει τι κρύβεται, όχι μηδενικά, και δεν ζητά θέση μόνη της', async () => {
+  const page = await open();
+  await expectText(page, '#invite-title', /^76 μέρη κρύβονται στην ομίχλη$/);
+  assert.equal(await page.locator('#figures').isVisible(), false);
+  assert.doesNotMatch(await page.locator('#idle').innerText(), /0 μ\.|0 βήματα/);
+  assert.equal(await page.evaluate(() => window.lookups), 0, 'ζήτησε θέση χωρίς άγγιγμα');
+  if (SHOTS) await page.screenshot({ path: `${SHOTS}/first.png` });
+
+  await page.getByRole('button', { name: 'Βρες το κοντινότερο' }).click();
+  await expectText(page, '#invite-near', /^Το κοντινότερο είναι \d+0 μ\./);
+  await page.locator('#invite-near').click(); // και γίνεται στόχος
+  await expectText(page, '#toast', /Στόχος: /);
+  assert.equal(await page.locator('.sight.goal').count(), 1);
+  assert.deepEqual(page.errors, []);
+});
+
+test('αν έχω δώσει ήδη άδεια, η αρχική δείχνει αμέσως το κοντινότερο', async () => {
+  const page = await open({ located: true });
+  await expectText(page, '#invite-near', /^Το κοντινότερο είναι \d+0 μ\./);
+  const before = await page.evaluate(() => localStorage.getItem('view'));
+  assert.equal(before, null, 'κούνησε τον χάρτη χωρίς να το ζητήσω');
+});
+
+test('μετά τη βόλτα της μέρας η αρχική δείχνει τα νούμερα, και την άλλη μέρα πάλι τι κρύβεται', async () => {
+  const page = await open();
+  await start(page);
+  await go(page, { seconds: 200 });
+  await stop(page);
+  assert.ok(await page.locator('#figures').isVisible());
+  assert.equal(await page.locator('#invite').isVisible(), false);
+  await context.addInitScript(() => window.gps.advance(26 * 3600));
+  await page.reload();
+  await expectText(page, '#invite-title', /^\d\d μέρη κρύβονται στην ομίχλη$/);
+  assert.ok(parseInt(await page.locator('#invite-title').textContent(), 10) < 76);
+  await expectText(page, '#invite-total', /2[67]0 μ\./); // ό,τι έχεις περπατήσει δεν χάθηκε
+});
+
+/* ---------- «Κοντά σου» ---------- */
+
+test('το άλμπουμ δείχνει πρώτα τα τρία κοντινότερα κρυμμένα, και με ένα πάτημα γίνονται στόχος', async () => {
+  const page = await open({ located: true });
+  await expectText(page, '#invite-near', /μ\./);
+  await openStamps(page);
+  const near = page.locator('#near button');
+  await near.nth(2).waitFor();
+  assert.equal(await near.count(), 3);
+  const texts = await near.allInnerTexts();
+  const meters = texts.map((t) => parseInt(t.match(/(\d+) μ\./)[1], 10));
+  assert.deepEqual(meters, [...meters].sort((a, b) => a - b));
+  assert.doesNotMatch(texts.join(), /Stortorget|Slottet|Storkyrkan/i, 'μαρτυρά το όνομα');
+  const [mine, album] = await Promise.all(['#near', '#album'].map((s) => page.locator(s).evaluate((e) => e.getBoundingClientRect().top)));
+  assert.ok(mine < album);
+  if (SHOTS) {
+    await page.waitForTimeout(400);
+    await page.screenshot({ path: `${SHOTS}/near.png` });
+  }
+  await near.nth(1).click();
+  assert.equal(await page.locator('#stamps').isVisible(), false);
+  await expectText(page, '#toast', /Στόχος: /);
+  assert.ok(await page.evaluate(() => localStorage.getItem('goal')));
+});
+
+test('χωρίς γνωστή θέση το «Κοντά σου» ρωτά μόνο αν το πατήσω', async () => {
+  const page = await open();
+  await openStamps(page);
+  assert.equal(await page.evaluate(() => window.lookups), 0);
+  await page.getByRole('button', { name: 'Δείξε τι είναι κοντά μου' }).click();
+  await page.locator('#near button').nth(2).waitFor();
+  assert.deepEqual(page.errors, []);
+});
+
+/* ---------- Ρυθμίσεις και βοήθεια ---------- */
+
+test('ρυθμίσεις: χιόνι ναι ή όχι, και το θυμάται', async () => {
+  const page = await open({ now: '2026-12-23T12:00:00+01:00' });
+  await page.waitForTimeout(2500);
+  assert.ok((await flakes(page)) > 0);
+  await openSettings(page);
+  await page.getByRole('switch', { name: /Χιόνι/ }).click();
+  assert.equal(await flakes(page), 0);
+  await page.reload();
+  await page.waitForTimeout(2000);
+  assert.equal(await flakes(page), 0);
+  await openSettings(page);
+  assert.equal(await page.getByRole('switch', { name: /Χιόνι/ }).isChecked(), false);
+  if (SHOTS) await page.screenshot({ path: `${SHOTS}/settings.png` });
+});
+
+test('ρυθμίσεις: μέρα, νύχτα ή αυτόματα', async () => {
+  const page = await open({ now: '2026-12-23T12:00:00+01:00' });
+  const night = () => page.evaluate(() => 'night' in document.documentElement.dataset);
+  assert.equal(await night(), false);
+  await openSettings(page);
+  await page.getByText('Νύχτα', { exact: true }).click();
+  assert.equal(await night(), true);
+  await page.reload();
+  assert.equal(await night(), true);
+  await openSettings(page);
+  await page.getByText('Μέρα', { exact: true }).click();
+  await page.evaluate(() => {
+    window.gps.advance(8 * 3600);
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  assert.equal(await night(), false, 'σκοτείνιασε ενώ ζήτησα μέρα');
+  await page.getByText('Αυτόματα', { exact: true }).click();
+  assert.equal(await night(), true);
+});
+
+test('ρυθμίσεις: αντίγραφο, αρχεία, έκδοση, και οι αρχικές οδηγίες ξανά', async () => {
+  const page = await open();
+  await openSettings(page);
+  assert.equal(await page.getByRole('button', { name: 'Αποθήκευσε αντίγραφο' }).isVisible(), false, 'δεν υπάρχει τίποτα για αντίγραφο');
+  assert.ok(await page.getByText('Πρόσθεσε αρχείο GPX', { exact: true }).isVisible());
+  await expectText(page, '#version', /^Έκδοση \d+\.\d+\.\d+$/);
+  await page.getByRole('button', { name: 'Δες ξανά τις οδηγίες' }).click();
+  await expectText(page, '#welcome', /Στην τσέπη/);
+  assert.ok(await page.locator('#welcome').isVisible());
+  await page.getByRole('button', { name: 'Άνοιξε τον χάρτη' }).click();
+  assert.equal(await page.locator('dialog[open]').count(), 0);
+  assert.deepEqual(page.errors, []);
+});
+
+for (const [width, height] of [[320, 568], [393, 659]]) {
+  test(`σε οθόνη ${width}x${height} ρυθμίσεις, άλμπουμ και βόλτες δεν σπάνε`, async () => {
+    const page = await open({ device: 'iPhone SE', located: true });
+    await page.setViewportSize({ width, height });
+    await importFile(page, 'a.gpx', gpx());
+    await importFile(page, 'b.gpx', gpx({ seconds: 300, fromMeters: 2000 }));
+    await expectText(page, '#toast', /4[12]0 μ/);
+    for (const [show, id, single] of [
+      [openSettings, '#settings', '#settings legend, #settings .choice span, #settings .switch b, #settings .secondary'],
+      [openStamps, '#stamps', '#near button span, #stamps h2'],
+      [openWalks, '#walks', '#walks .pair button, #walks h2'],
+    ]) {
+      await show(page);
+      await page.waitForTimeout(400);
+      for (const line of await lines(page, single)) assert.match(line, /: 1$/, id);
+      const bad = await page.locator(`${id} :is(button, label)`).evaluateAll((all, w) => all.filter((e) => e.checkVisibility()).map((e) => ({ name: e.innerText || e.ariaLabel, box: e.getBoundingClientRect() })).filter(({ box }) => box.height < 43.5 || box.left < 0 || box.right > w + 0.5).map(({ name, box }) => `${name}: ${box.width}x${box.height}`), width);
+      assert.deepEqual(bad, [], id);
+      assert.equal(await page.locator(id).evaluate((e) => e.scrollWidth > e.clientWidth), false, `${id} κυλά στο πλάι`);
+      if (SHOTS) await page.screenshot({ path: `${SHOTS}/${id.slice(1)}-${width}.png` });
+      await page.keyboard.press('Escape');
+    }
+  });
+}
+
+/* ---------- Η αποκάλυψη ---------- */
+
+/** Πόσο πυκνή είναι η ομίχλη πάνω σε ένα αξιοθέατο. */
+const fogOver = (page, id) =>
+  page.evaluate(async (which) => {
+    const { SIGHTS } = await import('/fog-walk/js/sights-data.js');
+    const { mercator } = await import('/fog-walk/js/geo.js');
+    const view = JSON.parse(localStorage.getItem('view'));
+    const world = 512 * 2 ** view.zoom;
+    const [x, y] = mercator(...SIGHTS.find((s) => s.id === which).at);
+    const [cx, cy] = mercator(view.lon, view.lat);
+    const canvas = document.querySelector('canvas.fog');
+    return canvas.getContext('2d').getImageData((x - cx) * world + canvas.width / 2, (y - cy) * world + canvas.height / 2, 1, 1).data[3];
+  }, id);
+
+test('όταν βρίσκω κάτι, η ομίχλη ανοίγει πάνω του με φως και ήχο, και μένει ανοιχτή', async () => {
+  const page = await open();
+  await start(page);
+  await go(page, { from: -60, seconds: 1 });
+  await settle(page);
+  assert.equal(await page.locator('.burst').count(), 0);
+  await go(page, { from: -60, seconds: 60 });
+  await page.locator('.burst').first().waitFor({ state: 'attached', timeout: 2000 });
+  if (SHOTS) {
+    await page.waitForTimeout(350);
+    await page.screenshot({ path: `${SHOTS}/burst.png` });
+  }
+  assert.ok((await page.evaluate(() => window.tones)) > 0, 'χωρίς ήχο');
+  await page.waitForFunction(() => !document.querySelector('.burst'), null, { timeout: 5000 });
+  await settle(page);
+  const [seen] = await page.locator('.sight.seen').evaluateAll((all) => all.map((e) => e.dataset.id));
+  assert.equal(await fogOver(page, seen), 0, seen);
+  await stop(page);
+  await page.reload();
+  await settle(page);
+  assert.equal(await fogOver(page, seen), 0, `${seen} μετά από κλείσιμο`);
+  assert.equal(await page.locator('.burst').count(), 0, 'γιορτάζει κάτι παλιό');
+  assert.deepEqual(page.errors, []);
+});
+
+test('με μειωμένη κίνηση η ομίχλη ανοίγει χωρίς έκρηξη, και χωρίς ήχο αν τον έκλεισα', async () => {
+  const page = await open({ reducedMotion: 'reduce' });
+  await openSettings(page);
+  await page.getByRole('switch', { name: /Ήχος/ }).click();
+  await page.keyboard.press('Escape');
+  await start(page);
+  await go(page, { seconds: 30 });
+  await page.locator('#found').waitFor();
+  assert.equal(await page.locator('.burst').count(), 0);
+  assert.equal(await page.evaluate(() => window.tones), 0);
+  await settle(page);
+  const [seen] = await page.locator('.sight.seen').evaluateAll((all) => all.map((e) => e.dataset.id));
+  assert.equal(await fogOver(page, seen), 0);
+});
+
+/* ---------- Χνάρια ---------- */
+
+/** Πόσο έντονα είναι τα χνάρια: το άθροισμα και η πιο δυνατή κουκκίδα. */
+const prints = (page) =>
+  page.evaluate(() => {
+    const canvas = document.querySelector('canvas.prints');
+    if (!canvas?.width) return { ink: 0, peak: 0 };
+    const { data } = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height);
+    let [ink, peak] = [0, 0];
+    for (let i = 3; i < data.length; i += 4) {
+      if (data[i] > 20) ink++;
+      peak = Math.max(peak, data[i]);
+    }
+    return { ink, peak };
+  });
+
+test('τον χειμώνα αφήνω πατημασιές, και οι παλιές φαίνονται λιγότερο', async () => {
+  const page = await open({ now: '2026-12-23T12:00:00+01:00' });
+  assert.equal((await prints(page)).ink, 0);
+  await start(page);
+  await go(page, { seconds: 100 });
+  await settle(page);
+  const today = await prints(page);
+  assert.ok(today.ink > 100, `${today.ink}`);
+  if (SHOTS) {
+    await page.waitForTimeout(3000);
+    await page.screenshot({ path: `${SHOTS}/prints.png` });
+  }
+  await stop(page);
+  await context.addInitScript(() => window.gps.advance(4 * 86400));
+  await page.reload();
+  await settle(page);
+  const old = await prints(page);
+  assert.ok(old.ink > 50, 'τα παλιά χνάρια χάθηκαν');
+  assert.ok(old.peak < 0.75 * today.peak, `παλιά ${old.peak}, σημερινά ${today.peak}`);
+
+  await openSettings(page);
+  await page.getByRole('switch', { name: /Χιόνι/ }).click();
+  assert.equal((await prints(page)).ink, 0, 'χωρίς χιόνι δεν υπάρχουν χνάρια');
+  assert.deepEqual(page.errors, []);
+});
+
+test('το καλοκαίρι και από μακριά δεν υπάρχουν πατημασιές', async () => {
+  let page = await open({ now: '2026-07-10T12:00:00+02:00' });
+  await start(page);
+  await go(page, { seconds: 60 });
+  await settle(page);
+  assert.equal((await prints(page)).ink, 0);
+  await context.close();
+  page = await open({ now: '2026-12-23T12:00:00+01:00' });
+  await start(page);
+  await go(page, { seconds: 60 });
+  await settle(page);
+  for (let i = 0; i < 3; i++) await page.getByRole('button', { name: 'Πιο μακριά' }).click();
+  await settle(page);
+  assert.equal((await prints(page)).ink, 0);
+});
+
+/* ---------- Πλάσματα ---------- */
+
+test('ένα πλάσμα εμφανίζεται, προχωρά όσο το ακολουθώ, και φεύγει στην παύση', async () => {
+  const page = await open({ now: '2026-12-23T12:00:00+01:00', luck: 0 });
+  await start(page);
+  await go(page, { seconds: 180 }); // 250 μ.
+  assert.equal(await page.locator('.creature').count(), 0);
+  await go(page, { from: 252, seconds: 60 });
+  const animal = page.locator('.creature');
+  await animal.waitFor({ timeout: 8000 });
+  assert.equal(await animal.getAttribute('aria-label'), 'Μια αλεπού');
+  await expectText(page, '#guide-text', /^Η αλεπού πάει \d+ μ\. /);
+  await settle(page);
+  if (SHOTS) {
+    await page.waitForTimeout(2500);
+    await page.screenshot({ path: `${SHOTS}/creature.png` });
+  }
+  await pause(page);
+  await page.waitForTimeout(700);
+  assert.equal(await animal.count(), 0);
+  assert.deepEqual(page.errors, []);
+});
+
+test('ακολουθώντας το πλάσμα φτάνω σε κάτι κρυμμένο, και η σφραγίδα λέει ποιος με έφερε', async () => {
+  const page = await open({ now: '2026-12-23T12:00:00+01:00', luck: 0 });
+  await start(page);
+  await go(page, { seconds: 240 });
+  await page.locator('.creature').waitFor({ timeout: 8000 });
+  // Περπατώ ίσια προς τα εκεί που λέει ο οδηγός ότι πάει, όσα μέτρα γράφει.
+  const goalAt = await page.evaluate(([lat, lon]) => {
+    const meters = Number(document.getElementById('guide-text').textContent.match(/^Η αλεπού πάει (\d+) μ\./)[1]);
+    const angle = (parseFloat(document.getElementById('guide-arrow').style.transform.slice(7)) * Math.PI) / 180;
+    const steps = Math.ceil(meters / 1.4);
+    return Array.from({ length: steps }, (_, i) => {
+      const m = 1.4 * (i + 1);
+      return [lat + (m * Math.cos(angle)) / 111195, lon + (m * Math.sin(angle)) / (111195 * Math.cos((lat * Math.PI) / 180)), 8];
+    });
+  }, [START.lat + (1.4 * 239) / M_PER_DEG_LAT, START.lon]);
+  await page.evaluate((points) => window.gps.walk(points, 1), goalAt);
+  await expectText(page, '#found', /Σε έφερε/);
+  if (SHOTS) await page.screenshot({ path: `${SHOTS}/led.png` });
+  await page.waitForTimeout(3500);
+  assert.equal(await page.locator('.creature').count(), 0, 'έμεινε εκεί');
+  assert.deepEqual(page.errors, []);
+});
+
+test('στην τσέπη δεν εμφανίζονται πλάσματα, γιατί δεν τα βλέπω', async () => {
+  const page = await open({ now: '2026-12-23T12:00:00+01:00', luck: 0 });
+  await start(page);
+  await toPocket(page);
+  await go(page, { seconds: 240 });
+  assert.equal(await page.locator('.creature').count(), 0);
+  await page.keyboard.press('Escape');
+  await go(page, { from: 336, seconds: 10 });
+  await page.locator('.creature').waitFor({ timeout: 8000 });
+});
+
+/* ---------- Χιονόσφαιρα ---------- */
+
+test('χιονόσφαιρα: ο χάρτης μου μέσα στο γυαλί, χιονίζει με κούνημα ή άγγιγμα, και στέλνεται', async () => {
+  const page = await open({ now: '2026-12-23T12:00:00+01:00' });
+  await openWalks(page);
+  assert.equal(await page.getByRole('button', { name: 'Χιονόσφαιρα' }).isVisible(), false, 'χωρίς βόλτα δεν έχει χάρτη');
+  await importFile(page, 'a.gpx', gpx());
+  await expectText(page, '#toast', /Προστέθηκε/);
+  await openWalks(page);
+  await page.getByRole('button', { name: 'Χιονόσφαιρα' }).click();
+  await page.waitForFunction(() => document.getElementById('globe').dataset.state === 'ready', null, { timeout: 20_000 });
+  const picture = () => page.locator('#globe-canvas').evaluate((c) => {
+    const { data } = c.getContext('2d').getImageData(0, 0, c.width, c.height);
+    let [red, hash] = [0, 0];
+    for (let i = 0; i < data.length; i += 4) {
+      if (data[i] > 125 && data[i] < 190 && data[i + 1] < 80 && data[i + 2] < 70) red++;
+      if (i % 404 === 0) hash = (hash * 31 + data[i]) | 0;
+    }
+    return { red, hash };
+  });
+  assert.ok((await picture()).red > 100, 'η διαδρομή δεν φαίνεται μέσα στη σφαίρα');
+  const state = () => page.locator('#globe').getAttribute('data-state');
+  const settled = () => page.waitForFunction(() => document.getElementById('globe').dataset.state === 'ready', null, { timeout: 30_000 });
+  await settled();
+  const still = (await picture()).hash;
+  await page.waitForTimeout(400);
+  assert.equal((await picture()).hash, still, 'κινείται χωρίς λόγο και τρώει μπαταρία');
+
+  await page.locator('#globe-canvas').click();
+  assert.equal(await state(), 'snowing');
+  await page.waitForTimeout(700);
+  assert.notEqual((await picture()).hash, still);
+  if (SHOTS) await page.screenshot({ path: `${SHOTS}/globe.png` });
+  await settled();
+  await page.evaluate(() => {
+    for (let t = 0; t < 800; t += 16) {
+      const event = new DeviceMotionEvent('devicemotion', { accelerationIncludingGravity: { x: 15 * Math.sin(t / 45), y: 6, z: 8 }, interval: 16 });
+      Object.defineProperty(event, 'timeStamp', { value: 1e6 + t });
+      window.dispatchEvent(event);
+    }
+  });
+  assert.equal(await state(), 'snowing', 'το κούνημα δεν έκανε τίποτα');
+
+  await page.evaluate(() => (navigator.canShare = () => false));
+  const [download] = await Promise.all([page.waitForEvent('download'), page.locator('#globe').getByRole('button', { name: 'Στείλε' }).click()]);
+  assert.match(download.suggestedFilename(), /^fog-walk-chionosfaira-.*\.jpg$/);
+  if (SHOTS) await writeFile(`${SHOTS}/globe.jpg`, await readFile(await download.path()));
+  assert.deepEqual(page.errors, []);
+});
+
+test('χιονόσφαιρα στο iPhone: η άδεια κίνησης ζητιέται από το άγγιγμα, και χωρίς αυτή αρκεί το δάχτυλο', async () => {
+  const page = await open({ device: 'iPhone SE', motionPermission: 'denied' });
+  await importFile(page, 'a.gpx', gpx());
+  await expectText(page, '#toast', /Προστέθηκε/);
+  await openWalks(page);
+  await page.getByRole('button', { name: 'Χιονόσφαιρα' }).click();
+  await expectText(page, '#globe-note', /^Άγγιξε τη σφαίρα/);
+  assert.deepEqual(await page.evaluate(() => window.asked), ['κίνηση από άγγιγμα']);
+  await page.waitForFunction(() => document.getElementById('globe').dataset.state, null, { timeout: 20_000 });
+  const box = await page.locator('#globe').boundingBox();
+  assert.ok(box.y >= 0 && box.y + box.height <= 568.5, 'δεν χωρά στην οθόνη');
+  assert.equal(await page.locator('#globe').evaluate((e) => e.scrollHeight > e.clientHeight + 1), false, 'θέλει κύλιση');
+  if (SHOTS) await page.screenshot({ path: `${SHOTS}/globe-se.png` });
+});

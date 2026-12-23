@@ -40,21 +40,35 @@
       </div>
       <button type="button" id="locate" class="round" aria-label="Πού είμαι">
         <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="6.5"/><circle cx="12" cy="12" r="1.8" class="fill"/><path d="M12 1.8v3.7M12 18.500v3.7M1.800 12h3.700M18.500 12h3.700"/></svg>
-      </button>
-      <button type="button" id="open-walks" class="round" aria-label="Οι βόλτες μου">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 20c7 0 1.500-7 7-8s0-8 7-8"/><circle cx="5" cy="20" r="1.800" class="fill"/><circle cx="19" cy="4" r="1.800" class="fill"/></svg>
-      </button>
-      <button type="button" id="open-stamps" class="round" aria-label="Οι σφραγίδες μου">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9.500 14.500c0-3-2-4-2-7a4.500 4.500 0 0 1 9 0c0 3-2 4-2 7M5 14.500h14v4H5zM5 21.500h14"/></svg>
+        <span>Γύρνα σε μένα</span>
       </button>
     </div>
 
     <section id="idle">
-      <dl class="figures">
+      <dl class="figures" id="figures" hidden>
         <div><dt>Σήμερα</dt><dd id="today">0 μ.</dd><dd id="today-steps" class="steps">0 βήματα</dd></div>
         <div><dt>Συνολικά</dt><dd id="total">0 μ.</dd><dd id="total-steps" class="steps">0 βήματα</dd></div>
       </dl>
+      <div id="invite">
+        <h1 id="invite-title"></h1>
+        <button type="button" id="invite-near" hidden></button>
+        <p id="invite-total" class="quiet" hidden></p>
+      </div>
       <button type="button" id="start" class="primary">Ξεκίνα βόλτα</button>
+      <nav id="shelf" aria-label="Βόλτες, σφραγίδες και ρυθμίσεις">
+        <button type="button" id="open-walks">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 20c7 0 1.500-7 7-8s0-8 7-8"/><circle cx="5" cy="20" r="1.800" class="fill"/><circle cx="19" cy="4" r="1.800" class="fill"/></svg>
+          <span>Βόλτες <b id="walk-count"></b></span>
+        </button>
+        <button type="button" id="open-stamps">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9.500 14.500c0-3-2-4-2-7a4.500 4.500 0 0 1 9 0c0 3-2 4-2 7M5 14.500h14v4H5zM5 21.500h14"/></svg>
+          <span>Σφραγίδες <b id="stamp-tally"></b></span>
+        </button>
+        <button type="button" id="open-settings">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h7M17 7h3M4 17h3M13 17h7"/><circle cx="14" cy="7" r="3"/><circle cx="10" cy="17" r="3"/></svg>
+          <span>Ρυθμίσεις</span>
+        </button>
+      </nav>
     </section>
 
     <section id="recording" hidden>
@@ -136,18 +150,15 @@
       <h2 id="walks-title">Οι βόλτες μου</h2>
       <form method="dialog"><button class="round" aria-label="Κλείσιμο"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></form>
     </header>
-    <button type="button" id="journey" class="secondary" hidden>Το ταξίδι μου σε εικόνα</button>
-    <ul id="walk-list"></ul>
-    <p id="no-walks">Καμία βόλτα ακόμα. Ξεκίνα μία, ή πρόσθεσε αρχείο GPX από άλλο app καταγραφής.</p>
-    <details id="files">
-      <summary><span>Αντίγραφο και αρχεία</span> <span id="backup-state"></span></summary>
-      <div>
-        <button type="button" id="backup" class="secondary">Αποθήκευσε αντίγραφο</button>
-        <label class="secondary" for="gpx-file">Πρόσθεσε αρχείο GPX</label>
-        <input type="file" id="gpx-file" class="visually-hidden" multiple>
-        <p id="backup-info" class="quiet"></p>
+    <div id="journey" hidden>
+      <h3>Το ταξίδι μου</h3>
+      <div class="pair">
+        <button type="button" id="open-globe" class="secondary">Χιονόσφαιρα</button>
+        <button type="button" id="open-journey" class="secondary">Εικόνα</button>
       </div>
-    </details>
+    </div>
+    <ul id="walk-list"></ul>
+    <p id="no-walks">Καμία βόλτα ακόμα. Ξεκίνα μία, ή πρόσθεσε αρχείο GPX από τις Ρυθμίσεις.</p>
   </dialog>
 
   <dialog id="naming" aria-label="Όνομα βόλτας">
@@ -177,6 +188,10 @@
     </header>
     <p id="stamp-count"></p>
     <p class="quiet">Πέρασε δίπλα από ένα αξιοθέατο με τα πόδια και η σφραγίδα του μπαίνει εδώ.</p>
+    <div id="near">
+      <h3>Κοντά σου</h3>
+      <div><button type="button" id="near-ask" class="secondary">Δείξε τι είναι κοντά μου</button></div>
+    </div>
     <div id="album"></div>
   </dialog>
 
@@ -189,6 +204,42 @@
       <button type="button" id="stamp-show" class="secondary">Στον χάρτη</button>
       <form method="dialog"><button class="dark">Κλείσιμο</button></form>
     </div>
+  </dialog>
+
+  <dialog id="globe" aria-labelledby="globe-title">
+    <header>
+      <h2 id="globe-title">Χιονόσφαιρα</h2>
+      <form method="dialog"><button class="round" aria-label="Κλείσιμο"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></form>
+    </header>
+    <canvas id="globe-canvas" role="img" aria-label="Ο χάρτης μου μέσα σε χιονόσφαιρα"></canvas>
+    <p id="globe-note" class="quiet" role="status"></p>
+    <button type="button" id="globe-send" class="dark">Στείλε</button>
+  </dialog>
+
+  <dialog id="settings" aria-labelledby="settings-title">
+    <header>
+      <h2 id="settings-title">Ρυθμίσεις</h2>
+      <form method="dialog"><button class="round" aria-label="Κλείσιμο"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></form>
+    </header>
+    <fieldset class="choice">
+      <legend>Χρώματα</legend>
+      <label><input type="radio" name="sky" value="auto" class="visually-hidden"><span>Αυτόματα</span></label>
+      <label><input type="radio" name="sky" value="day" class="visually-hidden"><span>Μέρα</span></label>
+      <label><input type="radio" name="sky" value="night" class="visually-hidden"><span>Νύχτα</span></label>
+    </fieldset>
+    <p class="quiet">Αυτόματα σημαίνει ότι σκοτεινιάζει μαζί με τον ήλιο.</p>
+    <label class="switch"><span><b>Χιόνι και χνάρια</b> <small>Μόνο τον χειμώνα</small></span><input type="checkbox" role="switch" id="snow-on"></label>
+    <label class="switch"><span><b>Ήχος</b> <small>Σε κάθε νέα σφραγίδα</small></span><input type="checkbox" role="switch" id="sound-on"></label>
+    <h3>Αντίγραφο και αρχεία</h3>
+    <p id="backup-info" class="quiet"></p>
+    <div class="stack">
+      <button type="button" id="backup" class="secondary">Αποθήκευσε αντίγραφο</button>
+      <label class="secondary" for="gpx-file">Πρόσθεσε αρχείο GPX</label>
+      <input type="file" id="gpx-file" class="visually-hidden" multiple>
+    </div>
+    <h3>Βοήθεια</h3>
+    <button type="button" id="help" class="secondary">Δες ξανά τις οδηγίες</button>
+    <p id="version" class="quiet"></p>
   </dialog>
 
   <div id="pocket" hidden>

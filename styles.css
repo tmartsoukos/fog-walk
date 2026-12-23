@@ -86,7 +86,7 @@ label:has(+ input[type='file']:focus-visible) { outline: 3px solid var(--ochre);
 
 /* Χάρτης */
 #map { position: fixed; inset: 0; background: var(--mist); }
-.fog, .route { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.fog, .prints, .route { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
 .maplibregl-ctrl-top-right { top: env(safe-area-inset-top); }
 .offstage { position: fixed; top: 0; left: -2000px; } /* ο χάρτης της εικόνας, όσο ετοιμάζεται */
 
@@ -114,6 +114,13 @@ label:has(+ input[type='file']:focus-visible) { outline: 3px solid var(--ochre);
 .sight.seen { z-index: 1; }
 /* Ο στόχος που διάλεξες για τον οδηγό */
 .sight.goal { z-index: 1; border-radius: 50%; box-shadow: 0 0 0 3px var(--falu), 0 0 0 5.5px #fff8ea; }
+/* Η στιγμή που βρίσκεις κάτι: φως που σκάει, και ένα δαχτυλίδι που ανοίγει μαζί με την ομίχλη. */
+.burst { z-index: 1; width: 0; height: 0; pointer-events: none; }
+.burst i { position: absolute; border-radius: 50%; opacity: 0; }
+.burst i:first-child { inset: -110px; background: radial-gradient(closest-side, #fffdf2 0 12%, rgb(255 226 150 / 0.85) 34%, rgb(255 205 100 / 0.35) 62%, transparent); animation: flash 1100ms cubic-bezier(0.1, 0.7, 0.3, 1) both; }
+.burst i:last-child { inset: -120px; border: 5px solid #fff3cf; animation: ring 1300ms cubic-bezier(0.1, 0.7, 0.3, 1) both; }
+@keyframes flash { from { transform: scale(0.1); opacity: 1; } 30% { opacity: 1; } to { transform: scale(1.15); opacity: 0; } }
+@keyframes ring { from { transform: scale(0.1); opacity: 1; } 40% { opacity: 0.9; } to { transform: scale(1.1); opacity: 0; } }
 .sketching { cursor: crosshair; }
 .sketching .sight { pointer-events: none; }
 /* Πόσες σφραγίδες μαζεύτηκαν εδώ */
@@ -196,6 +203,27 @@ label:has(+ input[type='file']:focus-visible) { outline: 3px solid var(--ochre);
 @keyframes arm { 0%, 100% { transform: rotate(30deg); } 50% { transform: rotate(-30deg); } }
 @keyframes bob { 0%, 100% { transform: translateY(1.5px); } 50% { transform: translateY(0); } }
 
+/* Τα πλάσματα της ομίχλης, με το ίδιο μελάνι όπως το ανθρωπάκι */
+.creature { z-index: 1; width: 58px; height: 51px; pointer-events: none; }
+.creature svg { display: block; width: 100%; height: 100%; overflow: visible; stroke: var(--outline); transition: opacity 420ms, transform 240ms; }
+.creature.west svg { transform: scaleX(-1); }
+.creature.leaving svg { opacity: 0; }
+.creature .ground { fill: #fff; stroke: none; opacity: 0.85; }
+.creature .fur { fill: #d9742b; }
+.creature .pale { fill: #fff4e2; }
+.creature .dot { fill: var(--outline); stroke: none; }
+.creature .feather { fill: #39454f; }
+.creature .wing { fill: #55636f; }
+.creature .hide { fill: #a57b58; }
+.creature .leg { stroke-width: 3.4; }
+.creature.raven .pale { stroke: none; }
+@media (prefers-reduced-motion: no-preference) {
+  .creature .figure { animation: arrive 420ms cubic-bezier(0.2, 0.8, 0.2, 1); }
+  .creature.moving .figure { animation: trot 300ms ease-in-out infinite; }
+}
+@keyframes arrive { from { transform: translateY(8px); opacity: 0; } }
+@keyframes trot { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-5px); } }
+
 /* Κουμπιά */
 .primary, .secondary, .dark {
   display: flex;
@@ -233,6 +261,9 @@ label:has(+ input[type='file']:focus-visible) { outline: 3px solid var(--ochre);
 .round svg { width: 26px; height: 26px; }
 svg { fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 svg .fill { fill: currentColor; stroke: none; }
+#locate span { display: none; }
+#locate.away { display: flex; align-items: center; gap: 8px; width: auto; padding: 0 18px 0 13px; border-radius: 26px; font: inherit; font-weight: 650; white-space: nowrap; }
+#locate.away span { display: inline; }
 #locate[aria-pressed='true'] { background: var(--solid); color: var(--on-solid-accent); }
 
 /* Κάτω μέρος */
@@ -258,12 +289,13 @@ svg .fill { fill: currentColor; stroke: none; }
 .zoom button:active svg { transform: scale(0.85); }
 .zoom svg { width: 24px; height: 24px; }
 #found:not([hidden]) ~ .side .zoom { bottom: 144px; } /* πάνω από την κάρτα */
+#found:not([hidden]) ~ .side #locate.away { transform: translateY(-128px); }
 #panel:has(#drawing:not([hidden])) .side .round { visibility: hidden; }
 
-/* Νέα σφραγίδα: δίπλα στα στρογγυλά κουμπιά, εκεί που φτάνει ο αντίχειρας */
+/* Νέα σφραγίδα: δίπλα στο «Πού είμαι», εκεί που φτάνει ο αντίχειρας */
 #found {
   position: absolute;
-  bottom: calc(100% - 180px); /* στο ύψος του κάτω στρογγυλού κουμπιού: τρία των 52px, δύο κενά των 12px */
+  bottom: calc(100% - 52px); /* η κάτω άκρη της στο ύψος του στρογγυλού κουμπιού */
   left: 16px;
   right: 84px;
   display: flex;
@@ -303,6 +335,19 @@ svg .fill { fill: currentColor; stroke: none; }
 .figures dd { white-space: nowrap; }
 .figures dd.steps { font-size: 18px; line-height: 1.3; }
 .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.pair:has(> :only-child), .pair:has(> [hidden]:last-child) { grid-template-columns: 1fr; }
+
+/* Αρχική χωρίς βόλτα σήμερα: τι κρύβεται εκεί έξω */
+#invite { margin-bottom: 14px; }
+#invite h1 { font-size: 25px; font-weight: 750; letter-spacing: -0.015em; }
+#invite-near { display: block; min-height: 44px; padding: 0; border: 0; background: none; color: var(--ink); font: inherit; font-weight: 600; text-align: left; text-decoration: underline; text-decoration-thickness: 2px; text-decoration-color: var(--ochre); text-underline-offset: 5px; cursor: pointer; }
+
+/* Ό,τι ανοίγει φύλλο, με το όνομά του */
+#shelf { display: flex; justify-content: space-between; margin: 10px -8px -6px; }
+#shelf button { display: grid; justify-items: center; align-content: center; gap: 3px; min-width: 64px; min-height: 58px; padding: 4px 8px; border: 0; border-radius: 12px; background: none; color: var(--ink); font: inherit; font-size: 15px; line-height: 1.25; white-space: nowrap; cursor: pointer; }
+#shelf button:active { background: var(--line); }
+#shelf svg { width: 24px; height: 24px; }
+#shelf b { font-weight: 700; font-variant-numeric: tabular-nums; }
 
 /* Η βόλτα που γράφεται: λεπτή γραμμή, και με ένα άγγιγμα τα βήματα και τα κουμπιά */
 #recording { padding-top: 6px; cursor: pointer; }
@@ -412,6 +457,24 @@ dialog {
   color: var(--ink);
 }
 dialog[open] { animation: rise 320ms cubic-bezier(0.2, 0.8, 0.2, 1); }
+/* Η κεφαλίδα μένει μπροστά όσο κι αν κατέβεις, άρα και το × */
+dialog:has(> header) { padding-top: 0; }
+dialog > header {
+  position: sticky;
+  z-index: 1;
+  top: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 0 calc(-1 * var(--gutter));
+  padding: 14px 8px 2px var(--gutter);
+  background: var(--paper);
+}
+dialog > header h2 { font-size: 25px; font-weight: 750; letter-spacing: -0.01em; }
+dialog > header .round { background: none; }
+/* Λαβή: το φύλλο κατεβαίνει με σύρσιμο */
+dialog > header::before, :is(#stamp, #picture)::before { content: ''; position: absolute; top: 7px; left: calc(50% - 20px); width: 40px; height: 4px; border-radius: 2px; background: var(--line); }
 dialog::backdrop { background: rgb(23 48 44 / 0.35); }
 @keyframes rise { from { transform: translateY(40%); opacity: 0; } }
 .quiet { color: var(--ink-soft); font-size: 15px; }
@@ -425,10 +488,6 @@ dialog::backdrop { background: rgb(23 48 44 / 0.35); }
 #install-now { margin-top: 12px; }
 #welcome .quiet { margin: 14px 0 16px; }
 
-#walks { padding-top: 14px; }
-#walks header { display: flex; align-items: center; justify-content: space-between; }
-#walks h2 { font-size: 26px; font-weight: 750; letter-spacing: -0.01em; }
-#walks header .round { margin-right: -12px; background: none; }
 #walk-list { padding: 0; list-style: none; }
 #walk-list li { border-bottom: 1px solid var(--line); }
 #walk-list .open {
@@ -447,17 +506,39 @@ dialog::backdrop { background: rgb(23 48 44 / 0.35); }
 }
 .sketch { flex: none; width: 56px; height: 56px; color: var(--danger); stroke-width: 2.4; }
 .sketch .drawn { stroke-dasharray: 0.5 4.5; }
-#journey { margin: 8px 0 6px; }
+#journey { margin: 4px 0 10px; }
+#journey h3, #settings h3 { font-size: 18px; font-weight: 700; }
+#journey h3 { margin-bottom: 8px; }
 #walk-list .text { flex: 1; min-width: 0; }
 #walk-list strong { display: block; overflow: hidden; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
 #walk-list .detail { overflow: hidden; color: var(--ink-soft); font-size: 15px; text-overflow: ellipsis; white-space: nowrap; }
 #walk-list .km { font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
 #no-walks { margin: 12px 0 4px; }
-#files summary { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 56px; color: var(--ink-soft); cursor: pointer; list-style: none; }
-#files summary::-webkit-details-marker { display: none; }
-#files summary span:first-child { text-decoration: underline; text-decoration-color: var(--line); text-underline-offset: 5px; }
-#backup-state { font-size: 15px; }
-#files > div { display: grid; gap: 12px; padding-bottom: 4px; }
+
+/* Ρυθμίσεις */
+.choice { display: flex; margin-top: 6px; padding: 0; border: 0; }
+.choice legend { margin-bottom: 8px; padding: 0; font-size: 18px; font-weight: 700; }
+.choice label { position: relative; flex: 1; cursor: pointer; }
+.choice span { display: grid; place-items: center; min-height: 50px; margin-left: -2px; border: 2px solid var(--ink); font-weight: 600; }
+.choice label:first-of-type span { margin-left: 0; border-radius: 14px 0 0 14px; }
+.choice label:last-of-type span { border-radius: 0 14px 14px 0; }
+.choice input:checked + span { background: var(--solid); color: var(--on-solid); }
+.choice input:focus-visible + span { outline: 3px solid var(--ochre); outline-offset: 3px; }
+.choice + .quiet { margin: 8px 0 10px; }
+.switch { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 64px; border-top: 1px solid var(--line); cursor: pointer; }
+.switch b { display: block; font-weight: 650; }
+.switch small { display: block; color: var(--ink-soft); font-size: 15px; }
+.switch input { flex: none; width: 56px; height: 34px; margin: 0; border: 2px solid var(--ink-soft); border-radius: 17px; background: none; appearance: none; -webkit-appearance: none; cursor: pointer; }
+.switch input::before { content: ''; display: block; width: 22px; height: 22px; margin: 4px; border-radius: 50%; background: var(--ink-soft); }
+.switch input:checked { border-color: var(--solid); background: var(--solid); }
+.switch input:checked::before { background: var(--on-solid-accent); transform: translateX(22px); }
+#settings h3 { margin: 14px 0 8px; }
+.stack { display: grid; gap: 12px; }
+#backup-info { margin-bottom: 12px; }
+#version { margin-top: 14px; text-align: center; }
+
+#globe-canvas { display: block; width: min(100%, (100dvh - 214px) * 0.849); margin: 0 auto; cursor: pointer; }
+#globe-note { min-height: 1.45em; margin: 6px 0 12px; text-align: center; }
 
 /* Το πληκτρολόγιο σκεπάζει το κάτω μέρος, οπότε το όνομα γράφεται πάνω. */
 #naming { width: calc(100% - 24px); margin: calc(12px + env(safe-area-inset-top)) auto auto; padding: 18px var(--gutter) 20px; border-radius: 20px; }
@@ -484,13 +565,18 @@ dialog::backdrop { background: rgb(23 48 44 / 0.35); }
 .stamp.blank { color: var(--ink-soft); opacity: 0.55; }
 .stamp.blank circle:first-child { stroke-dasharray: 5 7; }
 
-#stamps { padding-top: 14px; }
-#stamps header { display: flex; align-items: center; justify-content: space-between; }
-#stamps h2 { font-size: 23px; font-weight: 750; letter-spacing: -0.01em; }
-#stamps header .round { margin-right: -12px; background: none; }
+#stamps > header h2 { font-size: 23px; white-space: nowrap; }
 #stamp-count { font-size: 20px; font-weight: 650; }
 #stamps h3 { display: flex; align-items: baseline; justify-content: space-between; margin: 26px 0 10px; font-size: 19px; font-weight: 700; }
 #stamps h3 span { color: var(--ink-soft); font-size: 15px; font-weight: 400; }
+#near { margin-top: 18px; }
+#stamps #near h3 { margin: 0 0 4px; }
+#near div { display: grid; }
+#near div button:not(.secondary) { display: grid; grid-template: auto auto / 44px 1fr; align-items: center; gap: 0 12px; min-height: 60px; padding: 6px 0; border: 0; border-bottom: 1px solid var(--line); background: none; color: var(--ink); font: inherit; line-height: 1.3; text-align: left; cursor: pointer; }
+#near .stamp { grid-row: 1 / 3; opacity: 0.8; stroke-width: 3; }
+#near strong { align-self: end; font-weight: 650; }
+#near span { align-self: start; color: var(--ink-soft); font-size: 15px; }
+#near .secondary { margin-top: 6px; }
 .album { display: grid; grid-template-columns: repeat(auto-fill, minmax(92px, 1fr)); gap: 16px 12px; }
 .album button {
   display: flex;
@@ -516,8 +602,8 @@ dialog::backdrop { background: rgb(23 48 44 / 0.35); }
 #stamp-note { max-width: 34ch; margin: 12px auto 20px; }
 @media (prefers-reduced-motion: no-preference) {
   /* Η σφραγίδα χτυπά στο χαρτί. */
-  #found-stamp .stamp, #stamp[open] .stamp { animation: press 380ms cubic-bezier(0.3, 1.3, 0.5, 1) backwards; }
-  #found-stamp .stamp { animation-delay: 180ms; }
+  #found-stamp .stamp, #stamp[open] .stamp, .sight.fresh svg { animation: press 380ms cubic-bezier(0.3, 1.3, 0.5, 1) backwards; }
+  #found-stamp .stamp, .sight.fresh svg { animation-delay: 180ms; } /* μαζί με τον ήχο, LANDS στο sound.js */
 }
 @keyframes press { from { opacity: 0; scale: 1.7; } 55% { opacity: 1; scale: 0.94; } }
 
@@ -588,8 +674,12 @@ dialog::backdrop { background: rgb(23 48 44 / 0.35); }
   #summary header p, #walk-list .detail { font-size: 14px; }
   #walk-list .open { gap: 10px; }
   .sketch { width: 46px; height: 46px; }
-  #files summary { font-size: 15px; }
-  #backup-state { font-size: 14px; }
+  #shelf button { font-size: 14px; }
+  #stamps > header h2 { font-size: 18px; }
+  #toast { gap: 4px; padding-inline: 14px 10px; font-size: 15px; }
+  #toast button { padding-inline: 8px; }
+  #invite h1 { font-size: 22px; }
+  .choice span { font-size: 16px; }
 }
 @media (prefers-reduced-motion: reduce) {
   dialog[open] { animation: none; }

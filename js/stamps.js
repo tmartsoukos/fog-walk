@@ -1,5 +1,6 @@
 import { Marker } from '../vendor/maplibre-gl.mjs';
-import { group, mercator } from './geo.js';
+import { compass, group, mercator } from './geo.js';
+import { formatDistance } from './format.js';
 import { KINDS } from './sights.js';
 import { AREAS, SIGHTS } from './sights-data.js';
 
@@ -99,6 +100,23 @@ export function renderAlbum(container, found, onPick) {
   );
 }
 
+/** Πόσο μακριά και προς τα πού, ή «δίπλα σου». @param way όπως το επιστρέφει το toward */
+export const whereIs = ({ meters, angle }) => (meters < 10 ? 'δίπλα σου' : `${formatDistance(meters)} ${compass(angle)}`);
+
+/** Τα κοντινότερα κρυμμένα: τι είναι και πού, όχι ποιο είναι. @param ways όπως τα επιστρέφει το closestTo */
+export function renderNear(container, ways, onPick) {
+  container.replaceChildren(...ways.map((way) => {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.innerHTML = `${blankSvg(way.sight)}<strong></strong> <span></span>`;
+    button.querySelector('strong').textContent = KINDS[way.sight.kind];
+    button.querySelector('span').textContent = whereIs(way);
+    button.onclick = () => onPick(way.sight);
+    return button;
+  }));
+}
+
+const FLASH = 1600; // ms, όσο το animation του .burst στο styles.css
 const GAP = { near: 38, far: 26 }; // px: το μέγεθος που έχει το σήμα στο styles.css, και λίγος αέρας
 
 /**
@@ -161,6 +179,18 @@ export class SightMarks {
     this.#marks.get(this.#goal)?.classList.remove('goal');
     this.#goal = id;
     this.#marks.get(id)?.classList.add('goal');
+  }
+
+  /** Το φως σκάει και η σφραγίδα χτυπά πάνω στον χάρτη. @param at [lon, lat] πού φαίνεται το φως */
+  celebrate(sight, at) {
+    const mark = this.#marks.get(sight.id);
+    mark.classList.add('fresh');
+    const element = Object.assign(document.createElement('div'), { className: 'burst', innerHTML: '<i></i><i></i>' });
+    const flash = new Marker({ element }).setLngLat(at).addTo(this.#map);
+    setTimeout(() => {
+      flash.remove();
+      mark.classList.remove('fresh');
+    }, FLASH);
   }
 
   #gather() {

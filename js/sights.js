@@ -1,6 +1,7 @@
 const NEAR = 30; // μ. από την άκρη του. Τόσο περίπου καθαρίζει και η ομίχλη.
 const SAMPLE = 15; // μ. ανάμεσα σε δύο ελέγχους πάνω στη διαδρομή
 const WALKABLE = 2000; // μ., πιο μακριά ο οδηγός δεν βοηθά
+const SAME_CITY = 25_000; // μ., πιο μακριά είσαι σε άλλη πόλη
 const LOYALTY = 25; // μ. διαφορά για να αλλάξει στόχο ο οδηγός
 const M_PER_DEG = 111195;
 const RAD = Math.PI / 180;
@@ -82,6 +83,14 @@ export function nearest(sights, position, keep) {
   }
   return best;
 }
+
+/** Τα πλησιέστερα αξιοθέατα της ίδιας πόλης, από το πιο κοντινό. @returns {object[]} όπως το toward */
+export const closestTo = (sights, position, count) =>
+  sights
+    .map((sight) => toward(sight, position))
+    .filter(({ meters }) => meters < SAME_CITY)
+    .sort((a, b) => a.meters - b.meters)
+    .slice(0, count);
 
 /** Πλαίσιο [δύση, νότος, ανατολή, βορράς] που περιέχει κάθε σημείο αρκετά κοντά στο αξιοθέατο. */
 function reach({ lines }) {

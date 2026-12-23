@@ -10,10 +10,48 @@ const CARD = 502; // από εδώ και κάτω είναι τα νούμερ�
 const SCALE = 2;
 const PATIENCE = 8000; // ms, χωρίς δίκτυο η εικόνα βγαίνει με όσα κομμάτια χάρτη υπάρχουν
 const EMPTY_STYLE = { version: 8, sources: {}, layers: [] };
-const CREDIT = 'OpenFreeMap © OpenMapTiles, δεδομένα OpenStreetMap'; // το ζητά η άδεια του χάρτη
+export const CREDIT = 'OpenFreeMap © OpenMapTiles, δεδομένα OpenStreetMap'; // το ζητά η άδεια του χάρτη
 
 /**
- * Φτιάχνει μέσα στο κινητό την εικόνα μίας βόλτας ή ενός ταξιδιού. Ανοίγουν μόνο οι γραμμές που δίνονται.
+ * Ο χάρτης με την ομίχλη και τις διαδρομές, ζωγραφισμένος σε δικό του καμβά. Ανοίγουν μόνο οι γραμμές που δίνονται.
+ * @param size {width, height, padding, maxZoom} σε CSS px. Ο καμβάς έχει διπλά.
+ * @returns {Promise<{canvas: HTMLCanvasElement, view: object}>} view: τι δείχνει, όπως το θέλει το tracePath
+ */
+export async function drawMap({ style, lines, many = false, dark }, { width, height, padding, maxZoom }) {
+  const canvas = Object.assign(document.createElement('canvas'), { width: width * SCALE, height: height * SCALE });
+  const ctx = canvas.getContext('2d');
+  const stage = Object.assign(document.createElement('div'), { className: 'offstage' });
+  Object.assign(stage.style, { width: `${width}px`, height: `${height}px` });
+  document.body.append(stage);
+  const map = new MapLibre({
+    container: stage,
+    style: style ?? EMPTY_STYLE,
+    bounds: boundsOf(lines),
+    fitBoundsOptions: { padding, maxZoom },
+    interactive: false,
+    attributionControl: false,
+    fadeDuration: 0,
+    pixelRatio: SCALE,
+    canvasContextAttributes: { preserveDrawingBuffer: true },
+  });
+  try {
+    await Promise.race([map.once('idle'), new Promise((resolve) => setTimeout(resolve, PATIENCE))]);
+    const { lng: lon, lat } = map.getCenter();
+    const view = { width, height, lon, lat, zoom: map.getZoom() };
+    ctx.drawImage(map.getCanvas(), 0, 0, canvas.width, canvas.height);
+    const fog = Object.assign(document.createElement('canvas'), { width, height });
+    drawFog(fog.getContext('2d'), { ...view, dpr: 1 }, lines, dark);
+    ctx.drawImage(fog, 0, 0, canvas.width, canvas.height);
+    drawRoute(ctx, { ...view, dpr: SCALE }, lines, { ends: !many });
+    return { canvas, view };
+  } finally {
+    map.remove();
+    stage.remove();
+  }
+}
+
+/**
+ * Φτιάχνει μέσα στο κινητό την εικόνα μίας βόλτας ή ενός ταξιδιού.
  * @param style το style του χάρτη όπως είναι βαμμένο τώρα, ή undefined
  * @param lines FogSegment[]
  * @param many true αν οι γραμμές είναι από πολλές βόλτες
@@ -30,33 +68,11 @@ export async function drawPicture({ style, lines, many = false, dark, title, dis
   ctx.fillStyle = color('mist');
   ctx.fillRect(0, 0, canvas.width, canvas.height);
 
-  const stage = Object.assign(document.createElement('div'), { className: 'offstage' });
-  Object.assign(stage.style, { width: `${WIDTH}px`, height: `${MAP_HEIGHT}px` });
-  document.body.append(stage);
-  const map = new MapLibre({
-    container: stage,
-    style: style ?? EMPTY_STYLE,
-    bounds: boundsOf(lines),
-    fitBoundsOptions: { padding: { top: 48, bottom: 48 + MAP_HEIGHT - CARD, left: 56, right: 56 }, maxZoom: 16.5 },
-    interactive: false,
-    attributionControl: false,
-    fadeDuration: 0,
-    pixelRatio: SCALE,
-    canvasContextAttributes: { preserveDrawingBuffer: true },
-  });
-  try {
-    await Promise.race([map.once('idle'), new Promise((resolve) => setTimeout(resolve, PATIENCE))]);
-    const { lng: lon, lat } = map.getCenter();
-    const view = { width: WIDTH, height: MAP_HEIGHT, lon, lat, zoom: map.getZoom() };
-    ctx.drawImage(map.getCanvas(), 0, 0, WIDTH * SCALE, MAP_HEIGHT * SCALE);
-    const fog = Object.assign(document.createElement('canvas'), { width: WIDTH, height: MAP_HEIGHT });
-    drawFog(fog.getContext('2d'), { ...view, dpr: 1 }, lines, dark);
-    ctx.drawImage(fog, 0, 0, WIDTH * SCALE, MAP_HEIGHT * SCALE);
-    drawRoute(ctx, { ...view, dpr: SCALE }, lines, { ends: !many });
-  } finally {
-    map.remove();
-    stage.remove();
-  }
+  const { canvas: chart } = await drawMap(
+    { style, lines, many, dark },
+    { width: WIDTH, height: MAP_HEIGHT, padding: { top: 48, bottom: 48 + MAP_HEIGHT - CARD, left: 56, right: 56 }, maxZoom: 16.5 },
+  );
+  ctx.drawImage(chart, 0, 0);
 
   ctx.setTransform(SCALE, 0, 0, SCALE, 0, 0);
   ctx.fillStyle = color('paper');

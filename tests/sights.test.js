@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { AREAS, SIGHTS } from '../js/sights-data.js';
-import { KINDS, collect, metersTo, nearest, toward } from '../js/sights.js';
+import { KINDS, closestTo, collect, metersTo, nearest, toward } from '../js/sights.js';
 
 const LAT = 59.325;
 const LON = 18.07;
@@ -119,6 +119,13 @@ test('γνωστές θέσεις στη Στοκχόλμη δίνουν τη σ
   assert.ok(visit(59.32765, 18.0543).includes('stadshuset'));
   assert.ok(visit(59.3262, 18.0717).includes('slottet'));
   assert.deepEqual(visit(59.3405, 18.12), []);
+});
+
+test('κοντά σου: τα πλησιέστερα πρώτα, και τίποτα αν βρίσκεσαι σε άλλη πόλη', () => {
+  assert.deepEqual(closestTo(all, here(50, -60), 2).map((n) => n.sight.id), ['square', 'alley']);
+  assert.equal(closestTo(all, here(50, -60), 5).length, 3);
+  assert.deepEqual(closestTo(all, here(0, -5000), 3).map((n) => n.sight.id), ['square', 'alley', 'statue']); // άλλη γειτονιά, ίδια πόλη
+  assert.deepEqual(closestTo(SIGHTS, { lon: 23.7275, lat: 37.9838 }, 3), []);
 });
 
 test('προς έναν στόχο ο οδηγός δείχνει όσο μακριά κι αν είναι', () => {

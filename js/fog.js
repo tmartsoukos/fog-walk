@@ -5,18 +5,18 @@ import { tracePath } from './route.js';
 const TILE = 512;
 const REVEAL_RADIUS = 25; // μ. γύρω από κάθε βήμα
 const MIN_RADIUS = 3; // px, ώστε οι βόλτες να φαίνονται και από μακριά
+const TEAR = 60; // μ., ως εκεί ανοίγει για μια στιγμή η ομίχλη όταν βρίσκεις κάτι
+const TEAR_TIME = 1700; // ms ώσπου να κατακαθίσει
 const FOG_DAY = [150, 161, 165, 0.9];
 const FOG_NIGHT = [27, 37, 50, 0.93]; // πιο σκούρα από το έδαφος, ώστε το ανοιχτό κομμάτι να φέγγει
 
 // Η ομίχλη αραιώνει σταδιακά από 1,75 ακτίνες ως τη μία. Κάθε πέρασμα αφαιρεί όσο
 // χρειάζεται ώστε το σύνολο να ακολουθεί ομαλή καμπύλη, χωρίς σκαλοπάτια.
 const EDGE = 1.75;
+const smooth = (t) => t * t * (3 - 2 * t);
 const STEPS = 9;
 const PASSES = Array.from({ length: STEPS }, (_, i) => {
-  const remaining = (k) => {
-    const t = 1 - k / STEPS;
-    return t * t * (3 - 2 * t);
-  };
+  const remaining = (k) => smooth(1 - k / STEPS);
   return { scale: EDGE - ((EDGE - 1) * i) / (STEPS - 1), alpha: 1 - remaining(i + 1) / remaining(i) };
 });
 
@@ -75,6 +75,41 @@ export function drawFog(ctx, view, segments, dark = 0) {
   ctx.globalAlpha = 1;
 }
 
+/** Ακανόνιστη άκρη, σαν κάτι που σκίστηκε: εναλλάξ μακριές και κοντές μύτες. */
+const makeJags = () => Array.from({ length: 34 }, (_, i) => (i % 2 ? 0.45 + 0.3 * Math.random() : 0.85 + 0.4 * Math.random()));
+
+/**
+ * Η ομίχλη που σκίζεται γύρω από κάτι που μόλις βρέθηκε. Ανοίγει απότομα, και κλείνει ως τον
+ * κύκλο που θα μείνει για πάντα ανοιχτός.
+ * @param tear {xy: [x, y], jags: number[]}
+ * @param part 0..1 πόσος χρόνος πέρασε
+ */
+function drawTear(ctx, view, { xy, jags }, part) {
+  const world = TILE * 2 ** view.zoom;
+  const [cx, cy] = mercator(view.lon, view.lat);
+  const x = (xy[0] - cx) * world + view.width / 2;
+  const y = (xy[1] - cy) * world + view.height / 2;
+  const scale = pixelsPerMeter(view.lat, view.zoom);
+  const settled = Math.max(MIN_RADIUS, REVEAL_RADIUS * scale);
+  const wide = Math.max(settled * 1.5, TEAR * scale);
+  const open = 1 - (1 - Math.min(1, part / 0.3)) ** 3;
+  const calm = smooth(Math.max(0, (part - 0.45) / 0.55));
+  const radius = (wide + (settled - wide) * calm) * open;
+  ctx.globalCompositeOperation = 'destination-out';
+  ctx.fillStyle = '#000';
+  for (const { scale: edge, alpha } of PASSES) {
+    ctx.globalAlpha = alpha;
+    ctx.beginPath();
+    for (const [i, jag] of jags.entries()) {
+      const r = radius * (jag + (1 - jag) * calm) * (1 + (edge - 1) * (0.35 + 0.65 * calm)); // η σκισμένη άκρη είναι πιο κοφτή
+      const angle = (i / jags.length) * 2 * Math.PI;
+      ctx.lineTo(x + r * Math.cos(angle), y + r * Math.sin(angle));
+    }
+    ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+}
+
 const MIST_PIXELS = 256;
 const MIST_SIZE = 768; // px χάρτη ανά επανάληψη της υφής
 let mist;
@@ -99,7 +134,6 @@ function makeMist() {
   const ctx = canvas.getContext('2d');
   const image = ctx.createImageData(n, n);
   const octaves = [3, 6, 12].map((cells) => ({ cells, grid: Float32Array.from({ length: cells ** 2 }, Math.random) }));
-  const smooth = (t) => t * t * (3 - 2 * t);
   for (let y = 0; y < n; y++) {
     for (let x = 0; x < n; x++) {
       let v = 0;
@@ -130,6 +164,10 @@ function makeMist() {
 /** Συνδέει την ομίχλη με τον χάρτη MapLibre. */
 export class FogLayer {
   segments = new Map(); // id -> FogSegment
+  /** Καλείται μετά από κάθε σχεδίαση, για ό,τι κινείται μαζί με την ομίχλη. */
+  onDraw = null;
+  #clearings = new Map(); // id αξιοθέατου που βρέθηκε -> FogSegment ενός σημείου
+  #tears = new Map(); // όσα ανοίγουν αυτή τη στιγμή
   #dark = 0;
   #growing = null;
 
@@ -152,6 +190,26 @@ export class FogLayer {
   remove(prefix) {
     for (const id of this.segments.keys()) if (id.startsWith(prefix)) this.segments.delete(id);
     this.draw();
+  }
+
+  /** Όσα βρέθηκαν μένουν ανοιχτά και στο δικό τους σημείο. @param sights {id, at: [lon, lat]}[] */
+  setClearings(sights) {
+    this.#clearings = new Map(sights.map(({ id, at }) => [id, this.#clearings.get(id) ?? new FogSegment([...at, null])]));
+    this.draw();
+  }
+
+  /** Σκίζει την ομίχλη πάνω από κάτι που μόλις βρέθηκε. */
+  tear(id) {
+    const clearing = this.#clearings.get(id);
+    if (!clearing || this.calm.matches || document.hidden) return;
+    const idle = !this.#tears.size;
+    this.#tears.set(id, { xy: clearing.xy, jags: makeJags(), start: performance.now() });
+    if (idle) requestAnimationFrame(() => this.#tearing());
+  }
+
+  #tearing() {
+    this.draw();
+    if (this.#tears.size) requestAnimationFrame(() => this.#tearing());
   }
 
   setDarkness(dark) {
@@ -209,6 +267,12 @@ export class FogLayer {
     const h = Math.round(height * dpr);
     if (this.canvas.width !== w || this.canvas.height !== h) Object.assign(this.canvas, { width: w, height: h });
     const { lng, lat } = this.map.getCenter();
-    drawFog(this.ctx, { width, height, dpr, lon: lng, lat, zoom: this.map.getZoom() }, this.segments.values(), this.#dark);
+    const view = { width, height, dpr, lon: lng, lat, zoom: this.map.getZoom() };
+    const now = performance.now();
+    for (const [id, { start }] of this.#tears) if (now - start >= TEAR_TIME) this.#tears.delete(id);
+    const settled = [...this.#clearings].filter(([id]) => !this.#tears.has(id)).map(([, clearing]) => clearing);
+    drawFog(this.ctx, view, [...this.segments.values(), ...settled], this.#dark);
+    for (const tear of this.#tears.values()) drawTear(this.ctx, view, tear, Math.max(0, now - tear.start) / TEAR_TIME);
+    this.onDraw?.();
   }
 }
